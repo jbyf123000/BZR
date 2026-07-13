@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { InputMode } from "../../lib/preferences";
 import { LiveTranscript } from "./LiveTranscript";
 import { TextInputPanel } from "./TextInputPanel";
-import type { VoiceRecorderState } from "./types";
+import { UploadQueue } from "./UploadQueue";
+import { useVoiceRecorder } from "./useVoiceRecorder";
+import { retryPendingUploads } from "./upload";
 import { VoiceButton } from "./VoiceButton";
 import { Waveform } from "./Waveform";
 import "./HomePage.css";
@@ -22,25 +24,7 @@ export function HomePage({
   onOpenStudents: () => void;
 }) {
   const [inputMode, setInputMode] = useState<InputMode>(defaultInputMode);
-  const [state, setState] = useState<VoiceRecorderState>("idle");
-  const [transcript, setTranscript] = useState("");
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const cancelledRef = useRef(false);
-  const releaseRequestedRef = useRef(false);
-
-  useEffect(() => {
-    return () => {
-      const recorder = mediaRecorderRef.current;
-      if (recorder && recorder.state !== "inactive") {
-        recorder.onstop = null;
-        recorder.stop();
-      }
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-    };
-  }, []);
 
   const addBubble = useCallback((text: string, source: InputMode) => {
     setBubbles((previous) => [
@@ -57,85 +41,22 @@ export function HomePage({
     ]);
   }, []);
 
-  const handlePressStart = useCallback(async () => {
-    if (state !== "idle" && state !== "permission_denied") return;
+  const recorder = useVoiceRecorder({
+    onUploaded: (text) => addBubble(text, "voice"),
+  });
 
-    setState("requesting_permission");
-    cancelledRef.current = false;
-    releaseRequestedRef.current = false;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (cancelledRef.current) {
-        stream.getTracks().forEach((track) => track.stop());
-        setState("idle");
-        return;
-      }
-      const mediaRecorder = new MediaRecorder(stream);
-      streamRef.current = stream;
-      mediaRecorderRef.current = mediaRecorder;
-      chunksRef.current = [];
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunksRef.current.push(event.data);
-      };
-
-      mediaRecorder.onstop = () => {
-        stream.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
-        mediaRecorderRef.current = null;
-
-        if (cancelledRef.current) {
-          chunksRef.current = [];
-          setTranscript("");
-          setState("idle");
-          return;
-        }
-
-        const text = "（模拟转写）老师刚才说的话会在这里显示。";
-        setTranscript(text);
-        addBubble(text, "voice");
-        setState("transcribing_done");
-      };
-
-      mediaRecorder.start(100);
-      if (releaseRequestedRef.current) {
-        setState("stopping");
-        mediaRecorder.stop();
-      } else {
-        setState("recording");
-      }
-    } catch {
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-      setState("permission_denied");
-    }
-  }, [addBubble, state]);
-
-  const handlePressEnd = useCallback(() => {
-    if (state === "requesting_permission") {
-      releaseRequestedRef.current = true;
-      return;
-    }
-    if (state !== "recording") return;
-    setState("stopping");
-    mediaRecorderRef.current?.stop();
-  }, [state]);
-
-  const handleCancel = useCallback(() => {
-    cancelledRef.current = true;
-    const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== "inactive") recorder.stop();
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    chunksRef.current = [];
-    setTranscript("");
-    setState("idle");
+  // 应用启动时静默恢复待上传项（不加气泡）
+  useEffect(() => {
+    void retryPendingUploads();
   }, []);
 
   const handleModeChange = (mode: InputMode) => {
     if (mode === inputMode) return;
-    handleCancel();
+    recorder.cancel();
     setInputMode(mode);
   };
+
+  const { state, transcript } = recorder;
 
   return (
     <main className="home-page page-layout">
@@ -178,33 +99,28 @@ export function HomePage({
                 </>
               )}
               {state === "permission_denied" && (
-                <p className="voice-error">无法使用麦克风，请检查浏览器权限后重试。</p>
+                <p className="voice-error">{transcript || "无法使用麦克风，请检查浏览器权限后重试。"}</p>
               )}
               {state === "requesting_permission" && <p>正在请求麦克风权限...</p>}
               {state === "idle" && <p>按住按钮开始说话，松开后完成本次记录。</p>}
+              {state === "transcribing_done" && (
+                <p className="voice-status__uploading">{transcript}</p>
+              )}
             </div>
 
             <VoiceButton
               state={state}
-              onPressStart={handlePressStart}
-              onPressEnd={handlePressEnd}
-              onCancel={handleCancel}
+              onPressStart={() => void recorder.start()}
+              onPressEnd={recorder.stop}
+              onCancel={recorder.cancel}
             />
-
-            {state === "transcribing_done" && (
-              <div className="voice-result">
-                <span>已识别</span>
-                <p>{transcript}</p>
-                <button className="text-button" type="button" onClick={() => { setState("idle"); setTranscript(""); }}>
-                  完成
-                </button>
-              </div>
-            )}
           </div>
         ) : (
           <TextInputPanel onSubmit={(text) => addBubble(text, "text")} />
         )}
       </section>
+
+      <UploadQueue onUploaded={(text) => addBubble(text, "voice")} />
 
       <section className="recent-section" aria-labelledby="recent-title">
         <div className="recent-section__heading">

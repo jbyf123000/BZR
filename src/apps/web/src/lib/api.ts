@@ -1,4 +1,4 @@
-import type { ApiResult, Class, Student, StudentRecord, Reminder } from "@bzr/shared";
+import type { ApiResult, Class, Student, StudentRecord, Reminder, UploadVoiceResponse } from "@bzr/shared";
 
 const BASE_URL = "/api";
 
@@ -180,6 +180,17 @@ export const api = {
   deleteRecord: (id: string) =>
     request<{ deleted: true }>(`/records/${id}`, {
       method: "DELETE",
+    }),
+
+  uploadVoice: (input: {
+    clientSessionId: string;
+    audioBase64: string;
+    mimeType: string;
+    durationMs: number;
+  }) =>
+    request<UploadVoiceResponse>("/voice/upload", {
+      method: "POST",
+      body: JSON.stringify(input),
     }),
 
   exportAll: () => request<Record<string, unknown>>("/export/all"),
