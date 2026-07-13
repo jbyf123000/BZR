@@ -69,6 +69,12 @@ export interface StudentRecord {
   updatedAt: string;
 }
 
+export interface UploadVoiceResponse {
+  session: VoiceSession;
+  transcript: string;
+  simulated: boolean;
+}
+
 export interface RecordStudent {
   recordId: string;
   studentId: string;

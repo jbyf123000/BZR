@@ -22,10 +22,12 @@ const env = {
     }
     return raw;
   },
-  AUDIO_STORAGE_DIR: path.resolve(
-    projectRoot,
-    process.env.AUDIO_STORAGE_DIR ?? "./data/audio",
-  ),
+  get AUDIO_STORAGE_DIR(): string {
+    return path.resolve(
+      projectRoot,
+      process.env.AUDIO_STORAGE_DIR ?? "./data/audio",
+    );
+  },
 
   AUTH_SINGLE_USER_PASSWORD:
     process.env.AUTH_SINGLE_USER_PASSWORD ?? "dev_password_change_me",

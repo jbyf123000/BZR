@@ -1,68 +1,83 @@
-# TASK: Phase 1 剩余工作 — 记录 CRUD、学生档案与时间线、测试覆盖
+# TASK: Phase 2 — 本地录音与可靠上传
 
 ## 背景
 
-Phase 1（工程骨架与基础数据闭环）已完成工程基础、登录、班级/学生 CRUD、首页/设置/输入切换（见 `docs/phases/PHASE_1_ENGINEERING_FOUNDATION.md`）。后端 records 模块（list/get/create/update/delete + 按学生/类型/日期筛选）和 students 删除冲突检测已就绪，但前端缺失记录管理界面、学生档案页与时间线，且后端没有任何自动化测试。本任务补齐这些缺口，使 Phase 1 达到验收标准。
+Phase 1 已完成（登录、学生/记录 CRUD、时间线、测试覆盖）。Phase 2 目标：浏览器录音、持久化待上传队列、后端音频接收、模拟转写。核心优先级"不丢录音"。详见 `docs/phases/PHASE_2_LOCAL_RECORDING_UPLOAD.md`。
+
+## 技术方案
+
+- **上传方式**：base64 JSON（`POST /api/voice/upload`），不新增 `@fastify/multipart` 依赖。
+- **幂等键**：前端生成 `voice_<uuid>` 作为 clientSessionId，复用 `voice_sessions.id`，后端按 id 查重。
+- **原子保存**：音频先写 `.tmp` 临时文件，`fs.renameSync` 移动到正式路径。
+- **持久化队列**：IndexedDB 存 Blob + 元数据，不用 localStorage。
+- **模拟转写**：后端返回固定模拟文本 + `simulated: true` 标记，UI 中明确区分。
 
 ## 目标
 
-- 学生档案页展示学生基本信息和按时间倒序的记录时间线，支持类型筛选。
-- 手动新增/编辑/删除记录，删除前二次确认。
-- 前端 api client 补齐 updateRecord / deleteRecord。
-- 后端补齐 Phase 1 测试覆盖：migration、401、学生 CRUD + 删除冲突、记录 CRUD + 筛选 + 时间倒序。
-- build、lint、workspace tests 通过且测试非 0 个。
+- 按住录音、松开结束、取消、90 秒上限。
+- 录音 Blob 先入 IndexedDB 待上传队列，再尝试上传。
+- 后端鉴权接收、校验、原子保存，返回模拟转写。
+- 上传成功后才从队列移除；失败保留可重试。
+- 同一 clientSessionId 重试返回同一结果，不重复落盘。
+- 应用刷新后恢复待上传项。
 
 ## 允许修改的文件
 
 - `TASK.md`
-- `src/apps/web/src/app/**`
-- `src/apps/web/src/features/students/**`
-- `src/apps/web/src/features/records/**`（新增）
+- `src/packages/shared/src/types/index.ts`（新增 UploadVoiceResponse）
+- `src/apps/api/src/modules/voice/**`
+- `src/apps/api/src/server.ts`（仅 bodyLimit）
+- `src/apps/api/test/voice.test.ts`（新增）
+- `src/apps/web/src/features/voice/**`
+- `src/apps/web/src/lib/voice-queue.ts`（新增）
 - `src/apps/web/src/lib/api.ts`
-- `src/apps/api/src/db/index.ts`（仅增加 `:memory:` 支持和 `resetDbForTesting`）
-- `src/apps/api/test/**`（新增）
 
 ## 禁止修改的范围
 
-- 不修改数据库表结构或现有数据。
-- 不修改后端路由、鉴权实现、records/students service 的 public API 合同。
+- 不修改认证模型、学生/记录 public API 或无关数据库表结构。
 - 不新增 npm 依赖。
-- 不接入真实 ASR/AI。
-- 不把密码、Cookie、学生隐私或 API 密钥写入日志和测试数据。
-- 不重构与本任务无关的模块。
-- 不用空 catch 掩盖网络或数据错误。
-- 不用 0 个测试的成功退出码声称测试通过。
+- 不接入第三方 ASR SDK，不增加文本模型依赖。
+- 不使用 localStorage 存储音频 Blob。
+- 不在上传成功前删除本地音频。
+- 不把音频内容或学生信息写入技术日志。
+- 不因上传失败自动创建学生记录。
+- 不把模拟转写描述为真实识别。
+- 不把内存队列当作失败恢复方案。
 
 ## 分步骤实现计划
 
 1. 更新 `TASK.md`。
-2. 前端 api client 补齐 `updateRecord` / `deleteRecord`。
-3. 新建 `RecordForm`（新增/编辑记录，modal 模式）。
-4. 新建 `RecordTimeline`（时间倒序 + 类型筛选 + 编辑/删除）。
-5. 新建 `StudentProfilePage`（学生信息 + 时间线 + 新增记录入口）。
-6. `app/index.tsx` 接入学生档案导航（点击学生行进入档案，返回回列表）。
-7. `db/index.ts` 增加 `:memory:` 支持和 `resetDbForTesting`。
-8. 新建 `test/db.test.ts`、`test/auth.test.ts`、`test/students.test.ts`、`test/records.test.ts`。
-9. 运行 build、lint、workspace tests 验证。
+2. shared 新增 `UploadVoiceResponse` 类型。
+3. 后端 `voice/service.ts` 新增 `saveUploadedAudio`（幂等+原子保存+模拟转写）。
+4. 后端 `voice/routes.ts` 新增 `POST /api/voice/upload`。
+5. `server.ts` bodyLimit 调到 25MB。
+6. 后端 `test/voice.test.ts`：成功、幂等、校验、401。
+7. 前端 `lib/voice-queue.ts`：IndexedDB 封装。
+8. 前端 `lib/api.ts` 增加 `uploadVoice`。
+9. 前端 `features/voice/useVoiceRecorder.ts`：录音 hook（MIME 检测、90s、取消、资源释放、存队列）。
+10. 前端 `features/voice/upload.ts`：上传逻辑（blob→base64→api→成功 remove/失败标记）。
+11. 前端 `features/voice/UploadQueue.tsx`：待上传列表 UI。
+12. `HomePage.tsx` 接入 hook + UploadQueue。
+13. build、lint、test 验证。
 
 ## 期望行为
 
-- 学生管理页点击学生行进入档案页，档案页高亮“学生”导航。
-- 档案页按时间倒序展示该学生记录，可按类型筛选。
-- 新增记录默认预选当前学生，必填学生、类型、发生时间、标题、摘要。
-- 新增记录成功后立即出现在时间线。
-- 编辑记录后时间线显示最新内容。
-- 删除记录前二次确认；失败时保留原记录并提示。
-- 删除有关联记录的学生时展示后端返回的冲突原因（已有行为，前端在档案页验证）。
-- 会话过期回到登录页，不丢失未提交表单且不循环请求。
+- 首次按下请求权限；拒绝后提示可执行授权步骤。
+- 松开后立即结束采集，先存 IndexedDB，再尝试上传。
+- 取消录音不存队列、不创建 voice session。
+- 上传中断显示"录音已保留"，可手动重试。
+- 同一 clientSessionId 重试返回同一结果，不重复落盘。
+- 上传成功后清理本地 Blob，气泡显示后端模拟转写。
+- 页面切换、卸载、异常时停止音轨释放资源。
 
 ## 边界情况
 
-- API 未启动、登录失效或请求失败时展示可恢复的错误状态。
-- 空时间线、筛选无结果均有明确空状态。
-- 不存在的记录返回 404，前端提示可恢复。
-- 多次点击保存不会创建重复记录（提交时禁用按钮）。
-- 移动端 375px 视口无横向滚动、无遮挡。
+- 浏览器不支持 MediaRecorder 或无可用编码 → 明确提示。
+- 权限拒绝、设备占用、录音中音轨结束。
+- 0 字节、超长（>90s）、超限文件。
+- 断网、超时、5xx、重复提交、响应丢失。
+- IndexedDB 不可用或配额不足 → 提示但不崩溃。
+- 后端磁盘不可写 → 返回 500，前端保留录音。
 
 ## 验证命令
 
@@ -74,15 +89,17 @@ npm run lint
 npm run test --workspaces
 ```
 
-浏览器验证：桌面与 375px 移动视口打开 `http://localhost:5173`，验证学生档案、记录 CRUD、类型筛选和错误状态。
+真机验证（待人工）：iPhone Safari/PWA 连续录音 20 次、断网、上传中刷新、恢复后重试、权限拒绝、90 秒自动停止。
 
 ## 验收标准
 
-- 学生档案页可正常进入并返回，无整页刷新。
-- 手动记录完整 CRUD 通过现有后端 API 完成。
-- build、lint、workspace tests 通过，且后端测试用例数 > 0。
-- 375px 移动视口和桌面视口无文字溢出、遮挡或横向滚动。
+- 录音→存队列→上传→模拟转写闭环可走通。
+- 取消的录音不产生 voice session。
+- 断网/失败后录音仍可在队列中看到并重试。
+- 上传成功后队列项被移除。
+- 同一 clientSessionId 重试不重复落盘。
+- build、lint、test 通过且测试非 0。
 
 ## 回滚说明
 
-删除本任务新增的前端 records 目录、StudentProfilePage、后端 test 目录，恢复 `app/index.tsx`、`lib/api.ts`、`db/index.ts` 即可；不涉及数据库迁移或数据回滚。
+前端回滚：移除 useVoiceRecorder/UploadQueue/voice-queue，恢复 HomePage。IndexedDB 数据可保留不删。后端回滚：移除 upload 路由和 saveUploadedAudio，已上传音频和 voice session 保留不自动删除。

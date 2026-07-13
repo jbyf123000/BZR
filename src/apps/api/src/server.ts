@@ -19,6 +19,8 @@ async function buildServer() {
     logger: {
       level: "info",
     },
+    // 音频 base64 上传可能较大，放宽到 25MB
+    bodyLimit: 25 * 1024 * 1024,
   });
 
   await app.register(cors, {

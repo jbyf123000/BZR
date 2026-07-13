@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import { getDb } from "../../db/index.js";
+import config from "../../config/index.js";
 import type { VoiceSession, VoiceSessionStatus } from "@bzr/shared";
 
 interface VoiceSessionRow {
@@ -97,4 +100,75 @@ export function getVoiceSession(id: string): VoiceSession | null {
     .get(id) as VoiceSessionRow | undefined;
   if (!row) return null;
   return rowToVoiceSession(row);
+}
+
+// 上传音频：幂等（按 clientSessionId 查重）+ 原子保存 + 模拟转写
+export function saveUploadedAudio(input: {
+  clientSessionId: string;
+  audioBuffer: Buffer;
+  mimeType: string;
+  durationMs: number;
+}): { session: VoiceSession; transcript: string; simulated: boolean } {
+  // 幂等：已存在且 completed 直接返回，不重复落盘
+  const existing = getVoiceSession(input.clientSessionId);
+  if (existing && existing.status === "completed") {
+    return {
+      session: existing,
+      transcript: existing.finalTranscript ?? "",
+      simulated: true,
+    };
+  }
+
+  // 原子保存音频文件（先写 .tmp 再 rename）
+  const audioPath = saveAudioFile(
+    input.audioBuffer,
+    input.mimeType,
+    input.clientSessionId,
+  );
+
+  // 模拟转写（明确标注，Phase 3 接入真实 ASR）
+  const seconds = Math.max(1, Math.round(input.durationMs / 1000));
+  const transcript = `[模拟转写] 录音时长约 ${seconds} 秒。这是一条模拟识别结果，真实语音转写将在 Phase 3 接入。`;
+  const now = new Date().toISOString();
+  const db = getDb();
+
+  if (existing) {
+    db.prepare(
+      `UPDATE voice_sessions
+       SET status = 'completed', ended_at = ?, duration_ms = ?, audio_path = ?, final_transcript = ?
+       WHERE id = ?`,
+    ).run(now, input.durationMs, audioPath, transcript, input.clientSessionId);
+  } else {
+    db.prepare(
+      `INSERT INTO voice_sessions (id, status, started_at, ended_at, duration_ms, audio_path, final_transcript)
+       VALUES (?, 'completed', ?, ?, ?, ?, ?)`,
+    ).run(input.clientSessionId, now, now, input.durationMs, audioPath, transcript);
+  }
+
+  return {
+    session: getVoiceSession(input.clientSessionId)!,
+    transcript,
+    simulated: true,
+  };
+}
+
+// 原子保存：写临时文件后 rename 到正式路径
+function saveAudioFile(
+  buffer: Buffer,
+  mimeType: string,
+  id: string,
+): string {
+  const ext = mimeType.includes("webm")
+    ? "webm"
+    : mimeType.includes("mp4")
+      ? "m4a"
+      : "bin";
+  const filename = `${id}.${ext}`;
+  const finalPath = path.join(config.AUDIO_STORAGE_DIR, filename);
+  const tmpPath = `${finalPath}.tmp`;
+
+  fs.mkdirSync(config.AUDIO_STORAGE_DIR, { recursive: true });
+  fs.writeFileSync(tmpPath, buffer);
+  fs.renameSync(tmpPath, finalPath);
+  return finalPath;
 }
