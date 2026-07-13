@@ -1,67 +1,68 @@
-# TASK: 学生管理、设置与输入方式切换
+# TASK: Phase 1 剩余工作 — 记录 CRUD、学生档案与时间线、测试覆盖
 
 ## 背景
 
-当前 React PWA 只有语音首页。页面中的快捷按钮没有导航，前端虽然能读取和新增学生，但没有管理界面；用户也无法选择进入首页时默认使用语音还是文字输入。
+Phase 1（工程骨架与基础数据闭环）已完成工程基础、登录、班级/学生 CRUD、首页/设置/输入切换（见 `docs/phases/PHASE_1_ENGINEERING_FOUNDATION.md`）。后端 records 模块（list/get/create/update/delete + 按学生/类型/日期筛选）和 students 删除冲突检测已就绪，但前端缺失记录管理界面、学生档案页与时间线，且后端没有任何自动化测试。本任务补齐这些缺口，使 Phase 1 达到验收标准。
 
 ## 目标
 
-- 增加应用内首页、学生、设置三项导航。
-- 增加最小单用户登录门槛，复用现有鉴权 API。
-- 增加班级初始化和学生新增、编辑、删除、搜索能力。
-- 增加语音/文字输入切换，并记住默认输入方式。
-- 保持移动端优先，同时在桌面端形成稳定的应用工作区布局。
+- 学生档案页展示学生基本信息和按时间倒序的记录时间线，支持类型筛选。
+- 手动新增/编辑/删除记录，删除前二次确认。
+- 前端 api client 补齐 updateRecord / deleteRecord。
+- 后端补齐 Phase 1 测试覆盖：migration、401、学生 CRUD + 删除冲突、记录 CRUD + 筛选 + 时间倒序。
+- build、lint、workspace tests 通过且测试非 0 个。
 
 ## 允许修改的文件
 
 - `TASK.md`
 - `src/apps/web/src/app/**`
-- `src/apps/web/src/components/**`
 - `src/apps/web/src/features/students/**`
-- `src/apps/web/src/features/settings/**`
-- `src/apps/web/src/features/voice/**`
-- `src/apps/web/src/lib/**`
-- `src/apps/web/src/styles/**`
-- `src/apps/web/vite.config.ts`
+- `src/apps/web/src/features/records/**`（新增）
+- `src/apps/web/src/lib/api.ts`
+- `src/apps/api/src/db/index.ts`（仅增加 `:memory:` 支持和 `resetDbForTesting`）
+- `src/apps/api/test/**`（新增）
 
 ## 禁止修改的范围
 
 - 不修改数据库表结构或现有数据。
-- 不修改后端路由、鉴权实现或 public API 合同。
+- 不修改后端路由、鉴权实现、records/students service 的 public API 合同。
 - 不新增 npm 依赖。
-- 不接入真实 ASR/AI，不把文字输入静默写入学生档案。
-- 不读取、输出或修改 `.env` 中的密钥。
+- 不接入真实 ASR/AI。
+- 不把密码、Cookie、学生隐私或 API 密钥写入日志和测试数据。
 - 不重构与本任务无关的模块。
+- 不用空 catch 掩盖网络或数据错误。
+- 不用 0 个测试的成功退出码声称测试通过。
 
 ## 分步骤实现计划
 
-1. 增加偏好存储模块，持久化默认输入方式 `voice | text`。
-2. 增加应用壳、登录门槛和首页/学生/设置导航。
-3. 扩展首页为语音/文字分段切换；文字模式支持提交本地记录气泡。
-4. 扩展前端 API client，补齐创建班级、更新学生和删除学生。
-5. 增加学生管理页：班级初始化/选择、搜索、新增、编辑和删除。
-6. 增加设置页：选择进入首页时默认显示语音或文字输入。
-7. 运行 build、lint、workspace tests，并在桌面和移动视口做视觉检查。
+1. 更新 `TASK.md`。
+2. 前端 api client 补齐 `updateRecord` / `deleteRecord`。
+3. 新建 `RecordForm`（新增/编辑记录，modal 模式）。
+4. 新建 `RecordTimeline`（时间倒序 + 类型筛选 + 编辑/删除）。
+5. 新建 `StudentProfilePage`（学生信息 + 时间线 + 新增记录入口）。
+6. `app/index.tsx` 接入学生档案导航（点击学生行进入档案，返回回列表）。
+7. `db/index.ts` 增加 `:memory:` 支持和 `resetDbForTesting`。
+8. 新建 `test/db.test.ts`、`test/auth.test.ts`、`test/students.test.ts`、`test/records.test.ts`。
+9. 运行 build、lint、workspace tests 验证。
 
 ## 期望行为
 
-- 未登录时显示密码登录页，登录成功后进入首页。
-- 已登录时刷新页面保持登录态。
-- 首页可随时切换语音/文字，切换只影响当前页面状态。
-- 设置中的默认输入方式在刷新后仍生效。
-- 文字模式提交非空内容后生成一条本地气泡并清空输入。
-- 没有班级时可以先创建班级；有班级时可以按班级查看学生。
-- 学生支持姓名、学号、性别、别名和备注；姓名为必填。
-- 删除有关联记录的学生时展示后端返回的冲突原因。
+- 学生管理页点击学生行进入档案页，档案页高亮“学生”导航。
+- 档案页按时间倒序展示该学生记录，可按类型筛选。
+- 新增记录默认预选当前学生，必填学生、类型、发生时间、标题、摘要。
+- 新增记录成功后立即出现在时间线。
+- 编辑记录后时间线显示最新内容。
+- 删除记录前二次确认；失败时保留原记录并提示。
+- 删除有关联记录的学生时展示后端返回的冲突原因（已有行为，前端在档案页验证）。
+- 会话过期回到登录页，不丢失未提交表单且不循环请求。
 
 ## 边界情况
 
 - API 未启动、登录失效或请求失败时展示可恢复的错误状态。
-- 空班级、空学生列表、搜索无结果均有明确空状态。
-- 删除学生前必须二次确认。
-- 本地偏好损坏或不可用时回退为语音模式。
-- 切换离开录音中的首页时停止并释放麦克风资源。
-- 移动端底部导航不得遮挡输入或主要操作。
+- 空时间线、筛选无结果均有明确空状态。
+- 不存在的记录返回 404，前端提示可恢复。
+- 多次点击保存不会创建重复记录（提交时禁用按钮）。
+- 移动端 375px 视口无横向滚动、无遮挡。
 
 ## 验证命令
 
@@ -73,27 +74,15 @@ npm run lint
 npm run test --workspaces
 ```
 
-浏览器验证：
-
-- 桌面视口与移动视口打开 `http://localhost:5173`。
-- 验证登录、导航、班级初始化、学生 CRUD、搜索和错误状态。
-- 验证语音/文字切换以及设置偏好刷新后保留。
+浏览器验证：桌面与 375px 移动视口打开 `http://localhost:5173`，验证学生档案、记录 CRUD、类型筛选和错误状态。
 
 ## 验收标准
 
-- 三个页面可正常导航且无整页刷新。
-- 学生管理使用现有后端 API 完成完整工作流。
-- 设置偏好能驱动首页初始输入模式。
-- build、lint、workspace tests 通过。
+- 学生档案页可正常进入并返回，无整页刷新。
+- 手动记录完整 CRUD 通过现有后端 API 完成。
+- build、lint、workspace tests 通过，且后端测试用例数 > 0。
 - 375px 移动视口和桌面视口无文字溢出、遮挡或横向滚动。
 
 ## 回滚说明
 
-删除本任务新增的前端页面、组件和偏好模块，并恢复 `App`、`HomePage`、前端 API client 与相关样式即可；不涉及数据库迁移或数据回滚。
-
-## 明确禁止事项
-
-- 不把密码、Cookie、学生隐私或 API 密钥写入日志和本地偏好。
-- 不自动开始录音。
-- 不静默创建、修改或删除学生。
-- 不用空 catch 掩盖网络或数据错误。
+删除本任务新增的前端 records 目录、StudentProfilePage、后端 test 目录，恢复 `app/index.tsx`、`lib/api.ts`、`db/index.ts` 即可；不涉及数据库迁移或数据回滚。

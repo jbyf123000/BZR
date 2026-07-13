@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import type { Student } from "@bzr/shared";
 import { AppShell, type AppPage } from "../components/AppShell";
 import { LoginScreen } from "../components/LoginScreen";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { StudentManagementPage } from "../features/students/StudentManagementPage";
+import { StudentProfilePage } from "../features/students/StudentProfilePage";
 import { HomePage } from "../features/voice/HomePage";
 import { api, ApiClientError } from "../lib/api";
 import {
@@ -21,6 +23,7 @@ type AuthState =
 export function App() {
   const [auth, setAuth] = useState<AuthState>({ status: "checking" });
   const [page, setPage] = useState<AppPage>("home");
+  const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [defaultInputMode, setDefaultInputMode] = useState<InputMode>(() =>
     getDefaultInputMode(),
   );
@@ -80,7 +83,10 @@ export function App() {
     <AppShell
       activePage={page}
       displayName={auth.displayName}
-      onNavigate={setPage}
+      onNavigate={(next) => {
+        setPage(next);
+        setSelectedStudent(null);
+      }}
       onLogout={async () => {
         try {
           await api.logout();
@@ -96,7 +102,17 @@ export function App() {
           onOpenStudents={() => setPage("students")}
         />
       )}
-      {page === "students" && <StudentManagementPage />}
+      {page === "students" &&
+        (selectedStudent ? (
+          <StudentProfilePage
+            student={selectedStudent}
+            onBack={() => setSelectedStudent(null)}
+          />
+        ) : (
+          <StudentManagementPage
+            onOpenStudent={(student) => setSelectedStudent(student)}
+          />
+        ))}
       {page === "settings" && (
         <SettingsPage
           defaultInputMode={defaultInputMode}

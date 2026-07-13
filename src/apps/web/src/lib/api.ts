@@ -150,5 +150,26 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
+  updateRecord: (
+    id: string,
+    input: {
+      title?: string;
+      summary?: string;
+      details?: string;
+      involvedPeople?: string[];
+      teacherAction?: string;
+      followUp?: string;
+    },
+  ) =>
+    request<StudentRecord>(`/records/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+
+  deleteRecord: (id: string) =>
+    request<{ deleted: true }>(`/records/${id}`, {
+      method: "DELETE",
+    }),
+
   exportAll: () => request<Record<string, unknown>>("/export/all"),
 };

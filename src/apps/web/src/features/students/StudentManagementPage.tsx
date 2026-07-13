@@ -4,7 +4,11 @@ import { api } from "../../lib/api";
 import { StudentForm, type StudentDraft } from "./StudentForm";
 import "./StudentManagementPage.css";
 
-export function StudentManagementPage() {
+export function StudentManagementPage({
+  onOpenStudent,
+}: {
+  onOpenStudent?: (student: Student) => void;
+}) {
   const [classes, setClasses] = useState<Class[]>([]);
   const [selectedClassId, setSelectedClassId] = useState("");
   const [students, setStudents] = useState<Student[]>([]);
@@ -201,6 +205,14 @@ export function StudentManagementPage() {
                         <td className="student-notes-cell">{student.notes || "-"}</td>
                         <td>
                           <div className="row-actions">
+                            {onOpenStudent && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenStudent(student)}
+                              >
+                                档案
+                              </button>
+                            )}
                             <button type="button" onClick={() => setFormStudent(student)}>编辑</button>
                             <button className="row-actions__danger" type="button" onClick={() => void handleDelete(student)}>删除</button>
                           </div>
