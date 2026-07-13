@@ -30,3 +30,12 @@
   color: var(--color-text-secondary);
   line-height: 1.6;
 }
+
+/* 会话过期覆盖层：保留底层 AppShell 挂载（表单状态不丢），覆盖登录入口 */
+.auth-expired-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow-y: auto;
+  background: var(--color-bg);
+}

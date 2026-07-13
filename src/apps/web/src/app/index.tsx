@@ -17,6 +17,7 @@ import "./App.css";
 type AuthState =
   | { status: "checking" }
   | { status: "signedOut" }
+  | { status: "expired"; displayName: string }
   | { status: "unavailable"; message: string }
   | { status: "signedIn"; displayName: string };
 
@@ -49,10 +50,16 @@ export function App() {
     void checkSession();
   }, [checkSession]);
 
-  // 已登录状态下业务请求 401（会话过期）→ 返回登录页；登出后清除回调
+  // 已登录状态下业务请求 401（会话过期）→ 切到 expired（保留 AppShell 挂载，覆盖登录层）
   useEffect(() => {
     if (auth.status === "signedIn") {
-      setAuthExpiredHandler(() => setAuth({ status: "signedOut" }));
+      setAuthExpiredHandler(() =>
+        setAuth((prev) =>
+          prev.status === "signedIn"
+            ? { status: "expired", displayName: prev.displayName }
+            : prev,
+        ),
+      );
     } else {
       setAuthExpiredHandler(null);
     }
@@ -90,46 +97,59 @@ export function App() {
   }
 
   return (
-    <AppShell
-      activePage={page}
-      displayName={auth.displayName}
-      onNavigate={(next) => {
-        setPage(next);
-        setSelectedStudent(null);
-      }}
-      onLogout={async () => {
-        try {
-          await api.logout();
-        } finally {
-          setPage("home");
-          setAuth({ status: "signedOut" });
-        }
-      }}
-    >
-      {page === "home" && (
-        <HomePage
-          defaultInputMode={defaultInputMode}
-          onOpenStudents={() => setPage("students")}
-        />
-      )}
-      {page === "students" &&
-        (selectedStudent ? (
-          <StudentProfilePage
-            student={selectedStudent}
-            onBack={() => setSelectedStudent(null)}
+    <>
+      <AppShell
+        activePage={page}
+        displayName={auth.displayName}
+        onNavigate={(next) => {
+          setPage(next);
+          setSelectedStudent(null);
+        }}
+        onLogout={async () => {
+          try {
+            await api.logout();
+          } finally {
+            setPage("home");
+            setAuth({ status: "signedOut" });
+          }
+        }}
+      >
+        {page === "home" && (
+          <HomePage
+            defaultInputMode={defaultInputMode}
+            onOpenStudents={() => setPage("students")}
           />
-        ) : (
-          <StudentManagementPage
-            onOpenStudent={(student) => setSelectedStudent(student)}
+        )}
+        {page === "students" &&
+          (selectedStudent ? (
+            <StudentProfilePage
+              student={selectedStudent}
+              onBack={() => setSelectedStudent(null)}
+            />
+          ) : (
+            <StudentManagementPage
+              onOpenStudent={(student) => setSelectedStudent(student)}
+            />
+          ))}
+        {page === "settings" && (
+          <SettingsPage
+            defaultInputMode={defaultInputMode}
+            onDefaultInputModeChange={handleModeChange}
           />
-        ))}
-      {page === "settings" && (
-        <SettingsPage
-          defaultInputMode={defaultInputMode}
-          onDefaultInputModeChange={handleModeChange}
-        />
+        )}
+      </AppShell>
+
+      {auth.status === "expired" && (
+        <div className="auth-expired-overlay" role="dialog" aria-modal="true">
+          <LoginScreen
+            reason="expired"
+            onSignedIn={(displayName) =>
+              setAuth({ status: "signedIn", displayName })
+            }
+          />
+        </div>
       )}
-    </AppShell>
+    </>
   );
 }
 

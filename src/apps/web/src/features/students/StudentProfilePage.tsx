@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Student } from "@bzr/shared";
 import { api } from "../../lib/api";
 import { RecordTimeline } from "../records/RecordTimeline";
@@ -13,34 +13,31 @@ export function StudentProfilePage({
 }) {
   const [classmates, setClassmates] = useState<Student[]>([student]);
   const [classmatesError, setClassmatesError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
 
-  const loadClassmates = useCallback(async () => {
-    setClassmatesError("");
-    try {
-      const result = await api.getStudents(student.classId);
-      setClassmates(result.length > 0 ? result : [student]);
-    } catch (requestError) {
-      // 失败时回退为仅当前学生，保证时间线和新增记录仍可用
-      setClassmates([student]);
-      setClassmatesError(
-        requestError instanceof Error
-          ? requestError.message
-          : "加载同班学生失败，新增记录时仅可选择当前学生。",
-      );
-    }
-  }, [student]);
-
+  // 加载同班学生供 RecordForm 选择；失败时回退为仅当前学生，保证时间线和新增记录仍可用
   useEffect(() => {
     let active = true;
-    void (async () => {
-      await loadClassmates();
-      // 防止卸载后写入（loadClassmates 内部已无 active 判断，这里捕获）
-      void active;
-    })();
+    setClassmatesError("");
+    api
+      .getStudents(student.classId)
+      .then((result) => {
+        if (!active) return;
+        setClassmates(result.length > 0 ? result : [student]);
+      })
+      .catch((requestError) => {
+        if (!active) return;
+        setClassmates([student]);
+        setClassmatesError(
+          requestError instanceof Error
+            ? requestError.message
+            : "加载同班学生失败，新增记录时仅可选择当前学生。",
+        );
+      });
     return () => {
       active = false;
     };
-  }, [loadClassmates]);
+  }, [student, retryCount]);
 
   return (
     <main className="student-profile page-layout">
@@ -65,7 +62,7 @@ export function StudentProfilePage({
             <button
               className="page-alert__retry"
               type="button"
-              onClick={() => void loadClassmates()}
+              onClick={() => setRetryCount((count) => count + 1)}
             >
               重试
             </button>

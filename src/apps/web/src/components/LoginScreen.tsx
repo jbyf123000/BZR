@@ -4,8 +4,10 @@ import "./LoginScreen.css";
 
 export function LoginScreen({
   onSignedIn,
+  reason,
 }: {
   onSignedIn: (displayName: string) => void;
+  reason?: "expired";
 }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -29,6 +31,8 @@ export function LoginScreen({
     }
   };
 
+  const isExpired = reason === "expired";
+
   return (
     <main className="login-screen">
       <section className="login-panel" aria-labelledby="login-title">
@@ -36,8 +40,12 @@ export function LoginScreen({
           <span className="login-brand__mark" aria-hidden="true">记</span>
           <span>班级记忆</span>
         </div>
-        <h1 id="login-title">登录工作台</h1>
-        <p>使用本机配置的管理密码继续。</p>
+        <h1 id="login-title">{isExpired ? "会话已过期" : "登录工作台"}</h1>
+        <p>
+          {isExpired
+            ? "请重新登录以继续，未提交的内容会保留。"
+            : "使用本机配置的管理密码继续。"}
+        </p>
 
         <form onSubmit={(event) => void handleSubmit(event)}>
           <label htmlFor="login-password">管理密码</label>
@@ -55,7 +63,7 @@ export function LoginScreen({
             type="submit"
             disabled={!password || submitting}
           >
-            {submitting ? "正在登录..." : "登录"}
+            {submitting ? "正在登录..." : "重新登录"}
           </button>
         </form>
       </section>
