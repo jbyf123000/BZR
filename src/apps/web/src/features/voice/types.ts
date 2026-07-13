@@ -1,0 +1,17 @@
+export type VoiceRecorderState =
+  | "idle"
+  | "requesting_permission"
+  | "connecting"
+  | "recording"
+  | "stopping"
+  | "transcribing_done"
+  | "preparing_confirmation"
+  | "confirmation_ready"
+  | "saving"
+  | "saved"
+  | "permission_denied"
+  | "network_error"
+  | "asr_error"
+  | "ai_error"
+  | "cancelled"
+  | "pending_retry";

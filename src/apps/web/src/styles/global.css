@@ -1,0 +1,226 @@
+:root {
+  --color-primary: #1298db;
+  --color-primary-dark: #0e7ab0;
+  --color-primary-soft: #e8f5fb;
+  --color-yellow: #ffc107;
+  --color-yellow-dark: #e0a800;
+  --color-bg: #f4f7f9;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f6f8fa;
+  --color-text: #1a2a3a;
+  --color-text-secondary: #5a6a7a;
+  --color-border: #e0e8f0;
+  --color-border-light: #edf1f4;
+  --color-border-strong: #cbd7df;
+  --color-row-hover: #f8fbfc;
+  --color-danger: #e53935;
+  --color-danger-soft: #fff0ef;
+  --color-success: #43a047;
+  --color-success-dark: #2f7d33;
+  --color-success-soft: #edf8ee;
+  --color-success-border: #cce6cf;
+
+  --safe-area-top: env(safe-area-inset-top, 0px);
+  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+
+  --radius-sm: 8px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  --shadow-xs: 0 1px 3px rgba(23, 42, 58, 0.08);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.08);
+  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.12);
+  --shadow-lg: 0 18px 48px rgba(20, 39, 54, 0.2);
+
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+}
+
+body {
+  overflow-x: hidden;
+}
+
+#root {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  border: none;
+  background: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+input,
+textarea,
+select {
+  font-family: inherit;
+}
+
+input,
+textarea,
+select {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 6px;
+  outline: none;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 14px;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
+}
+
+.page-layout {
+  width: 100%;
+  margin: 0 auto;
+  padding: 28px clamp(16px, 4vw, 40px) 40px;
+}
+
+.page-header {
+  margin-bottom: 20px;
+}
+
+.page-header h1 {
+  margin-top: 3px;
+  font-size: 24px;
+  line-height: 1.2;
+}
+
+.page-header > div > p:last-child {
+  margin-top: 7px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.page-eyebrow {
+  color: var(--color-primary-dark);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.primary-button,
+.secondary-button {
+  min-height: 38px;
+  padding: 8px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.primary-button {
+  background: var(--color-primary);
+  color: white;
+}
+
+.primary-button:hover:not(:disabled) { background: var(--color-primary-dark); }
+
+.secondary-button {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text);
+}
+
+.secondary-button:hover:not(:disabled) { background: var(--color-surface-muted); }
+
+.text-button {
+  padding: 6px 8px;
+  border-radius: 4px;
+  color: var(--color-primary-dark);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.text-button:hover { background: var(--color-primary-soft); }
+
+.icon-button {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--color-text-secondary);
+  font-size: 22px;
+}
+
+.icon-button:hover { background: var(--color-surface-muted); }
+
+.form-error,
+.page-alert {
+  color: var(--color-danger);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.form-error {
+  padding: 9px 10px;
+  border-radius: 6px;
+  background: var(--color-danger-soft);
+}
+
+.page-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  background: var(--color-danger-soft);
+  border: 1px solid #f3cbc8;
+  border-radius: 6px;
+}
+
+.page-alert button {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  color: var(--color-danger);
+  font-size: 18px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (min-width: 860px) {
+  .page-layout { padding-top: 36px; }
+}

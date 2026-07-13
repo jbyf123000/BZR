@@ -1,0 +1,135 @@
+import { useCallback, useEffect, useState } from "react";
+import { AppShell, type AppPage } from "../components/AppShell";
+import { LoginScreen } from "../components/LoginScreen";
+import { SettingsPage } from "../features/settings/SettingsPage";
+import { StudentManagementPage } from "../features/students/StudentManagementPage";
+import { HomePage } from "../features/voice/HomePage";
+import { api, ApiClientError } from "../lib/api";
+import {
+  getDefaultInputMode,
+  saveDefaultInputMode,
+  type InputMode,
+} from "../lib/preferences";
+import "./App.css";
+
+type AuthState =
+  | { status: "checking" }
+  | { status: "signedOut" }
+  | { status: "unavailable"; message: string }
+  | { status: "signedIn"; displayName: string };
+
+export function App() {
+  const [auth, setAuth] = useState<AuthState>({ status: "checking" });
+  const [page, setPage] = useState<AppPage>("home");
+  const [defaultInputMode, setDefaultInputMode] = useState<InputMode>(() =>
+    getDefaultInputMode(),
+  );
+
+  const checkSession = useCallback(async () => {
+    setAuth({ status: "checking" });
+    try {
+      const result = await api.getMe();
+      setAuth({ status: "signedIn", displayName: result.user.displayName });
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        setAuth({ status: "signedOut" });
+        return;
+      }
+      setAuth({
+        status: "unavailable",
+        message: error instanceof Error ? error.message : "无法连接服务。",
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkSession();
+  }, [checkSession]);
+
+  const handleModeChange = (mode: InputMode) => {
+    setDefaultInputMode(mode);
+    saveDefaultInputMode(mode);
+  };
+
+  if (auth.status === "checking") {
+    return <StatusScreen title="正在连接" detail="正在确认登录状态..." />;
+  }
+
+  if (auth.status === "unavailable") {
+    return (
+      <StatusScreen
+        title="服务暂时不可用"
+        detail={auth.message}
+        actionLabel="重新连接"
+        onAction={() => void checkSession()}
+      />
+    );
+  }
+
+  if (auth.status === "signedOut") {
+    return (
+      <LoginScreen
+        onSignedIn={(displayName) =>
+          setAuth({ status: "signedIn", displayName })
+        }
+      />
+    );
+  }
+
+  return (
+    <AppShell
+      activePage={page}
+      displayName={auth.displayName}
+      onNavigate={setPage}
+      onLogout={async () => {
+        try {
+          await api.logout();
+        } finally {
+          setPage("home");
+          setAuth({ status: "signedOut" });
+        }
+      }}
+    >
+      {page === "home" && (
+        <HomePage
+          defaultInputMode={defaultInputMode}
+          onOpenStudents={() => setPage("students")}
+        />
+      )}
+      {page === "students" && <StudentManagementPage />}
+      {page === "settings" && (
+        <SettingsPage
+          defaultInputMode={defaultInputMode}
+          onDefaultInputModeChange={handleModeChange}
+        />
+      )}
+    </AppShell>
+  );
+}
+
+function StatusScreen({
+  title,
+  detail,
+  actionLabel,
+  onAction,
+}: {
+  title: string;
+  detail: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <main className="status-screen">
+      <div className="status-screen__mark" aria-hidden="true">
+        记
+      </div>
+      <h1>{title}</h1>
+      <p>{detail}</p>
+      {actionLabel && onAction && (
+        <button className="primary-button" onClick={onAction}>
+          {actionLabel}
+        </button>
+      )}
+    </main>
+  );
+}

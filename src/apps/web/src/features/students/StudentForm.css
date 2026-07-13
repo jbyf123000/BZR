@@ -1,0 +1,82 @@
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(22, 36, 48, 0.48);
+}
+
+.student-form-modal {
+  width: min(100%, 560px);
+  max-height: min(760px, calc(100vh - 40px));
+  overflow-y: auto;
+  background: var(--color-surface);
+  border-radius: 8px;
+  box-shadow: var(--shadow-lg);
+}
+
+.student-form-modal__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 20px 16px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.student-form-modal__header p {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.student-form-modal__header h2 {
+  margin-top: 3px;
+  font-size: 18px;
+}
+
+.student-form { padding: 20px; }
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.field {
+  min-width: 0;
+  display: grid;
+  gap: 7px;
+}
+
+.field--wide { grid-column: 1 / -1; }
+
+.field > span {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.student-form__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+@media (max-width: 520px) {
+  .modal-backdrop {
+    align-items: end;
+    padding: 0;
+  }
+
+  .student-form-modal {
+    width: 100%;
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    border-radius: 8px 8px 0 0;
+  }
+
+  .form-grid { grid-template-columns: 1fr; }
+  .field--wide { grid-column: auto; }
+}

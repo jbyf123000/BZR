@@ -1,0 +1,32 @@
+.status-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+
+.status-screen__mark {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  background: var(--color-primary);
+  color: white;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.status-screen h1 {
+  font-size: 22px;
+}
+
+.status-screen p {
+  max-width: 360px;
+  color: var(--color-text-secondary);
+  line-height: 1.6;
+}

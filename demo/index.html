@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1598dc">
+  <title>班主任 AI 记忆助手 Demo</title>
+  <style>
+    :root {
+      --blue: #1298db;
+      --blue-deep: #0875b8;
+      --blue-soft: #eaf8ff;
+      --blue-pale: #f7fcff;
+      --yellow: #ffd84d;
+      --yellow-deep: #f5b700;
+      --ink: #16324f;
+      --muted: #6b8295;
+      --white: #ffffff;
+      --shadow: 0 20px 50px rgba(6, 103, 166, 0.16);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html,
+    body {
+      width: 100%;
+      min-height: 100%;
+      margin: 0;
+    }
+
+    body {
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 18% 12%, rgba(255, 216, 77, 0.22), transparent 28%),
+        linear-gradient(180deg, #dff5ff 0%, var(--blue-pale) 47%, #ffffff 100%);
+      overflow-x: hidden;
+    }
+
+    button {
+      font: inherit;
+    }
+
+    .app {
+      width: min(100%, 480px);
+      min-height: 100svh;
+      margin: 0 auto;
+      padding: max(18px, env(safe-area-inset-top)) 18px max(22px, env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 2px 0 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .mark {
+      width: 40px;
+      height: 40px;
+      border-radius: 13px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(160deg, var(--blue) 0%, #55c8ff 100%);
+      box-shadow: 0 10px 26px rgba(18, 152, 219, 0.26);
+      color: var(--yellow);
+      font-weight: 900;
+      font-size: 21px;
+      flex: 0 0 auto;
+    }
+
+    .brand-text {
+      min-width: 0;
+    }
+
+    .brand-text strong {
+      display: block;
+      font-size: 17px;
+      line-height: 1.2;
+      color: var(--blue-deep);
+    }
+
+    .brand-text span {
+      display: block;
+      margin-top: 2px;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .today {
+      border: 0;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.78);
+      color: var(--blue-deep);
+      padding: 9px 11px;
+      font-size: 12px;
+      font-weight: 700;
+      box-shadow: 0 8px 24px rgba(6, 103, 166, 0.1);
+      white-space: nowrap;
+    }
+
+    .hero {
+      padding: 12px 0 16px;
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(31px, 9vw, 43px);
+      line-height: 1.08;
+      color: var(--blue-deep);
+      letter-spacing: 0;
+    }
+
+    .hero h1 span {
+      color: var(--yellow-deep);
+      text-shadow: 0 2px 0 rgba(255, 255, 255, 0.9);
+    }
+
+    .hero p {
+      margin: 12px 0 0;
+      max-width: 26em;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.65;
+    }
+
+    .transcript-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      gap: 12px;
+      min-height: 260px;
+      padding: 10px 0 22px;
+    }
+
+    .status-pill {
+      align-self: center;
+      min-height: 34px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 13px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.78);
+      color: var(--blue-deep);
+      font-size: 13px;
+      font-weight: 700;
+      box-shadow: 0 10px 26px rgba(6, 103, 166, 0.1);
+      opacity: 0;
+      transform: translateY(6px);
+      transition: opacity 160ms ease, transform 160ms ease;
+    }
+
+    .is-recording .status-pill {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .wave-wrap {
+      height: 116px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+
+    .wave {
+      width: min(84vw, 350px);
+      height: 92px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      opacity: 0;
+      transform: translateY(14px) scale(0.96);
+      transition: opacity 180ms ease, transform 180ms ease;
+    }
+
+    .is-recording .wave {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    .bar {
+      width: 7px;
+      height: 18px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, var(--yellow) 0%, #fff4a9 100%);
+      box-shadow: 0 7px 18px rgba(245, 183, 0, 0.22);
+      animation: pulse 760ms ease-in-out infinite;
+      animation-play-state: paused;
+      transform-origin: center;
+    }
+
+    .is-recording .bar {
+      animation-play-state: running;
+    }
+
+    .bar:nth-child(2n) { animation-duration: 640ms; }
+    .bar:nth-child(3n) { animation-duration: 880ms; }
+    .bar:nth-child(4n) { animation-duration: 720ms; }
+    .bar:nth-child(5n) { animation-duration: 960ms; }
+    .bar:nth-child(1) { animation-delay: 40ms; }
+    .bar:nth-child(2) { animation-delay: 120ms; }
+    .bar:nth-child(3) { animation-delay: 0ms; }
+    .bar:nth-child(4) { animation-delay: 180ms; }
+    .bar:nth-child(5) { animation-delay: 70ms; }
+    .bar:nth-child(6) { animation-delay: 230ms; }
+    .bar:nth-child(7) { animation-delay: 110ms; }
+    .bar:nth-child(8) { animation-delay: 280ms; }
+    .bar:nth-child(9) { animation-delay: 20ms; }
+    .bar:nth-child(10) { animation-delay: 160ms; }
+    .bar:nth-child(11) { animation-delay: 90ms; }
+    .bar:nth-child(12) { animation-delay: 210ms; }
+    .bar:nth-child(13) { animation-delay: 130ms; }
+    .bar:nth-child(14) { animation-delay: 270ms; }
+    .bar:nth-child(15) { animation-delay: 50ms; }
+
+    @keyframes pulse {
+      0%,
+      100% {
+        height: 18px;
+        opacity: 0.74;
+      }
+      50% {
+        height: var(--h);
+        opacity: 1;
+      }
+    }
+
+    .bubble-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 0 4px;
+    }
+
+    .bubble {
+      align-self: flex-end;
+      max-width: min(88%, 340px);
+      padding: 14px 15px;
+      border-radius: 21px 21px 5px 21px;
+      background: var(--white);
+      color: var(--ink);
+      font-size: 15px;
+      line-height: 1.55;
+      box-shadow: var(--shadow);
+      animation: pop 220ms ease both;
+      position: relative;
+    }
+
+    .bubble::before {
+      content: attr(data-time);
+      display: block;
+      margin-bottom: 5px;
+      color: var(--blue);
+      font-size: 12px;
+      font-weight: 800;
+    }
+
+    @keyframes pop {
+      from {
+        opacity: 0;
+        transform: translateY(10px) scale(0.98);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    .dock {
+      position: sticky;
+      bottom: max(10px, env(safe-area-inset-bottom));
+      padding: 14px 0 2px;
+    }
+
+    .voice-button {
+      width: 100%;
+      min-height: 76px;
+      border: 0;
+      border-radius: 999px;
+      background: linear-gradient(180deg, #26b1f0 0%, var(--blue) 48%, var(--blue-deep) 100%);
+      color: var(--yellow);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      font-size: 20px;
+      font-weight: 900;
+      box-shadow: 0 20px 40px rgba(18, 152, 219, 0.33), inset 0 2px 0 rgba(255, 255, 255, 0.35);
+      touch-action: none;
+      user-select: none;
+      cursor: pointer;
+      transition: transform 140ms ease, box-shadow 140ms ease, filter 140ms ease;
+    }
+
+    .voice-button:active,
+    .is-recording .voice-button {
+      transform: translateY(2px) scale(0.985);
+      filter: saturate(1.08);
+      box-shadow: 0 14px 26px rgba(18, 152, 219, 0.32), inset 0 5px 12px rgba(5, 89, 146, 0.22);
+    }
+
+    .mic {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.2);
+      display: grid;
+      place-items: center;
+      color: var(--white);
+      flex: 0 0 auto;
+    }
+
+    .mic svg {
+      width: 21px;
+      height: 21px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2.4;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .quick-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 9px;
+      margin-top: 12px;
+    }
+
+    .quick {
+      min-height: 42px;
+      border: 0;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.8);
+      color: var(--blue-deep);
+      font-size: 13px;
+      font-weight: 800;
+      box-shadow: 0 8px 22px rgba(6, 103, 166, 0.09);
+    }
+
+    @media (min-width: 760px) {
+      body {
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+        padding: 30px;
+      }
+
+      .app {
+        min-height: 860px;
+        border-radius: 34px;
+        background:
+          radial-gradient(circle at 20% 8%, rgba(255, 216, 77, 0.2), transparent 31%),
+          linear-gradient(180deg, #e4f7ff 0%, #f9fdff 100%);
+        box-shadow: 0 28px 90px rgba(5, 73, 122, 0.18);
+        overflow: hidden;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 1ms !important;
+        transition-duration: 1ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="app" id="app">
+    <header class="topbar">
+      <div class="brand" aria-label="班主任 AI 记忆助手">
+        <div class="mark">记</div>
+        <div class="brand-text">
+          <strong>班级记忆</strong>
+          <span>初一 3 班 · 42 名学生</span>
+        </div>
+      </div>
+      <button class="today" type="button">今天 4 条</button>
+    </header>
+
+    <section class="hero" aria-labelledby="title">
+      <h1 id="title">说一句，<br><span>先记住。</span></h1>
+      <p>每次观察、谈话和跟进，都从一个具体的学生开始。</p>
+    </section>
+
+    <section class="transcript-stage" aria-live="polite">
+      <div class="status-pill" id="status">正在听...</div>
+      <div class="wave-wrap" aria-hidden="true">
+        <div class="wave" id="wave">
+          <span class="bar" style="--h: 32px"></span>
+          <span class="bar" style="--h: 54px"></span>
+          <span class="bar" style="--h: 42px"></span>
+          <span class="bar" style="--h: 72px"></span>
+          <span class="bar" style="--h: 50px"></span>
+          <span class="bar" style="--h: 86px"></span>
+          <span class="bar" style="--h: 58px"></span>
+          <span class="bar" style="--h: 76px"></span>
+          <span class="bar" style="--h: 46px"></span>
+          <span class="bar" style="--h: 66px"></span>
+          <span class="bar" style="--h: 38px"></span>
+          <span class="bar" style="--h: 80px"></span>
+          <span class="bar" style="--h: 52px"></span>
+          <span class="bar" style="--h: 64px"></span>
+          <span class="bar" style="--h: 34px"></span>
+        </div>
+      </div>
+      <div class="bubble-list" id="bubbleList">
+        <article class="bubble" data-time="AI 整理 · 08:12">
+          张三今天早读主动帮同桌找资料，建议保存为一次正向表现记录。
+        </article>
+      </div>
+    </section>
+
+    <footer class="dock">
+      <button class="voice-button" id="voiceButton" type="button" aria-label="按住说话">
+        <span class="mic" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"></path>
+            <path d="M19 11a7 7 0 0 1-14 0"></path>
+            <path d="M12 18v3"></path>
+            <path d="M8 21h8"></path>
+          </svg>
+        </span>
+        <span id="buttonText">按住说话</span>
+      </button>
+      <div class="quick-row" aria-label="快捷入口">
+        <button class="quick" type="button">学生</button>
+        <button class="quick" type="button">待跟进</button>
+        <button class="quick" type="button">时间线</button>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    const app = document.getElementById("app");
+    const button = document.getElementById("voiceButton");
+    const buttonText = document.getElementById("buttonText");
+    const status = document.getElementById("status");
+    const bubbleList = document.getElementById("bubbleList");
+
+    const samples = [
+      "张三今天下午英语课趴桌子，放学前眼睛有点红，建议明天找他短谈。",
+      "李四课间和王五有争执，双方已经分开沟通，明天观察同伴关系。",
+      "王小雨今天数学小测比上次多做对三题，可以作为一次正向反馈。",
+      "赵明作业连续两次没交，他说不是忘记，是最近晚上睡得晚。"
+    ];
+
+    let recording = false;
+    let startAt = 0;
+    let activePointerId = null;
+    let sampleIndex = 0;
+    let ticker = null;
+
+    function formatTime(date) {
+      return date.toLocaleTimeString("zh-CN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false
+      });
+    }
+
+    function startRecording(event) {
+      if (recording) return;
+      recording = true;
+      activePointerId = event.pointerId;
+      startAt = Date.now();
+      button.setPointerCapture(activePointerId);
+      app.classList.add("is-recording");
+      buttonText.textContent = "松开保存";
+      status.textContent = "正在听...";
+      ticker = window.setInterval(() => {
+        const seconds = Math.max(1, Math.round((Date.now() - startAt) / 1000));
+        status.textContent = `正在听... ${seconds}s`;
+      }, 420);
+    }
+
+    function stopRecording(event) {
+      if (!recording) return;
+      if (event && activePointerId !== null && event.pointerId !== activePointerId) return;
+      recording = false;
+      activePointerId = null;
+      window.clearInterval(ticker);
+      app.classList.remove("is-recording");
+      buttonText.textContent = "按住说话";
+      status.textContent = "正在听...";
+      addBubble();
+    }
+
+    function cancelRecording() {
+      if (!recording) return;
+      recording = false;
+      activePointerId = null;
+      window.clearInterval(ticker);
+      app.classList.remove("is-recording");
+      buttonText.textContent = "按住说话";
+      status.textContent = "正在听...";
+    }
+
+    function addBubble() {
+      const bubble = document.createElement("article");
+      bubble.className = "bubble";
+      bubble.dataset.time = `AI 整理 · ${formatTime(new Date())}`;
+      bubble.textContent = samples[sampleIndex % samples.length];
+      sampleIndex += 1;
+      bubbleList.appendChild(bubble);
+      while (bubbleList.children.length > 4) {
+        bubbleList.removeChild(bubbleList.firstElementChild);
+      }
+    }
+
+    button.addEventListener("pointerdown", startRecording);
+    button.addEventListener("pointerup", stopRecording);
+    button.addEventListener("pointercancel", cancelRecording);
+    button.addEventListener("lostpointercapture", () => {
+      if (recording) stopRecording();
+    });
+    window.addEventListener("blur", cancelRecording);
+  </script>
+</body>
+</html>

@@ -1,0 +1,46 @@
+import dotenv from "dotenv";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const projectRoot = path.resolve(__dirname, "../../../../");
+
+dotenv.config({ path: path.resolve(projectRoot, ".env") });
+
+const env = {
+  APP_ENV: process.env.APP_ENV ?? "development",
+  APP_PORT: Number(process.env.APP_PORT ?? 3001),
+  APP_BASE_URL: process.env.APP_BASE_URL ?? "http://localhost:3001",
+  WEB_ORIGIN: process.env.WEB_ORIGIN ?? "http://localhost:5173",
+
+  get DATABASE_URL(): string {
+    const raw = process.env.DATABASE_URL ?? "file:./data/app.db";
+    if (raw.startsWith("file:")) {
+      const filePath = raw.slice(5);
+      if (path.isAbsolute(filePath)) return raw;
+      return `file:${path.resolve(projectRoot, filePath)}`;
+    }
+    return raw;
+  },
+  AUDIO_STORAGE_DIR: path.resolve(
+    projectRoot,
+    process.env.AUDIO_STORAGE_DIR ?? "./data/audio",
+  ),
+
+  AUTH_SINGLE_USER_PASSWORD:
+    process.env.AUTH_SINGLE_USER_PASSWORD ?? "dev_password_change_me",
+  SESSION_SECRET:
+    process.env.SESSION_SECRET ?? "dev_session_secret_change_in_production",
+
+  VOLCANO_ASR_APP_ID: process.env.VOLCANO_ASR_APP_ID ?? "",
+  VOLCANO_ASR_ACCESS_KEY: process.env.VOLCANO_ASR_ACCESS_KEY ?? "",
+  VOLCANO_ASR_SECRET_KEY: process.env.VOLCANO_ASR_SECRET_KEY ?? "",
+  VOLCANO_ASR_WS_URL: process.env.VOLCANO_ASR_WS_URL ?? "",
+
+  TEXT_MODEL_PROVIDER: process.env.TEXT_MODEL_PROVIDER ?? "doubao",
+  TEXT_MODEL_API_KEY: process.env.TEXT_MODEL_API_KEY ?? "",
+  TEXT_MODEL_ENDPOINT: process.env.TEXT_MODEL_ENDPOINT ?? "",
+  TEXT_MODEL_NAME: process.env.TEXT_MODEL_NAME ?? "",
+};
+
+export default env;
