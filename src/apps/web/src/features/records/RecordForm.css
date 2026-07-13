@@ -61,6 +61,14 @@
   color: var(--color-danger);
 }
 
+/* 编辑态禁用的类型/时间控件：保持可读，明确不可改 */
+.record-form select:disabled,
+.record-form input:disabled {
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  cursor: not-allowed;
+}
+
 .record-form__students {
   min-width: 0;
   border: 1px solid var(--color-border-strong);

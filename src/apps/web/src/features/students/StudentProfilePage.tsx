@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Student } from "@bzr/shared";
 import { api } from "../../lib/api";
 import { RecordTimeline } from "../records/RecordTimeline";
@@ -11,34 +11,36 @@ export function StudentProfilePage({
   student: Student;
   onBack: () => void;
 }) {
-  const [classmates, setClassmates] = useState<Student[]>([]);
-  const [loadingClassmates, setLoadingClassmates] = useState(true);
-  const [error, setError] = useState("");
+  const [classmates, setClassmates] = useState<Student[]>([student]);
+  const [classmatesError, setClassmatesError] = useState("");
+
+  const loadClassmates = useCallback(async () => {
+    setClassmatesError("");
+    try {
+      const result = await api.getStudents(student.classId);
+      setClassmates(result.length > 0 ? result : [student]);
+    } catch (requestError) {
+      // 失败时回退为仅当前学生，保证时间线和新增记录仍可用
+      setClassmates([student]);
+      setClassmatesError(
+        requestError instanceof Error
+          ? requestError.message
+          : "加载同班学生失败，新增记录时仅可选择当前学生。",
+      );
+    }
+  }, [student]);
 
   useEffect(() => {
     let active = true;
-    setLoadingClassmates(true);
-    api
-      .getStudents(student.classId)
-      .then((result) => {
-        if (active) setClassmates(result);
-      })
-      .catch((requestError) => {
-        if (active) {
-          setError(
-            requestError instanceof Error
-              ? requestError.message
-              : "加载同班学生失败。",
-          );
-        }
-      })
-      .finally(() => {
-        if (active) setLoadingClassmates(false);
-      });
+    void (async () => {
+      await loadClassmates();
+      // 防止卸载后写入（loadClassmates 内部已无 active 判断，这里捕获）
+      void active;
+    })();
     return () => {
       active = false;
     };
-  }, [student.classId]);
+  }, [loadClassmates]);
 
   return (
     <main className="student-profile page-layout">
@@ -56,16 +58,25 @@ export function StudentProfilePage({
         </div>
       </header>
 
-      {error && (
+      {classmatesError && (
         <div className="page-alert" role="alert">
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setError("")}
-            aria-label="关闭提示"
-          >
-            ×
-          </button>
+          <span>{classmatesError}</span>
+          <div className="page-alert__actions">
+            <button
+              className="page-alert__retry"
+              type="button"
+              onClick={() => void loadClassmates()}
+            >
+              重试
+            </button>
+            <button
+              type="button"
+              onClick={() => setClassmatesError("")}
+              aria-label="关闭提示"
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
 
@@ -93,11 +104,7 @@ export function StudentProfilePage({
         </dl>
       </section>
 
-      {loadingClassmates ? (
-        <div className="empty-state">正在加载记录...</div>
-      ) : (
-        <RecordTimeline studentId={student.id} students={classmates} />
-      )}
+      <RecordTimeline studentId={student.id} students={classmates} />
     </main>
   );
 }

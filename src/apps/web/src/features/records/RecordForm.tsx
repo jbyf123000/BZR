@@ -179,6 +179,7 @@ export function RecordForm({
               <select
                 value={type}
                 onChange={(event) => setType(event.target.value as RecordType)}
+                disabled={isEdit}
               >
                 {RECORD_TYPES.map((item) => (
                   <option key={item} value={item}>
@@ -196,6 +197,7 @@ export function RecordForm({
                 type="datetime-local"
                 value={occurredAt}
                 onChange={(event) => setOccurredAt(event.target.value)}
+                disabled={isEdit}
                 required
               />
             </label>

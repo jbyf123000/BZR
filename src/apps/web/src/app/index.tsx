@@ -6,7 +6,7 @@ import { SettingsPage } from "../features/settings/SettingsPage";
 import { StudentManagementPage } from "../features/students/StudentManagementPage";
 import { StudentProfilePage } from "../features/students/StudentProfilePage";
 import { HomePage } from "../features/voice/HomePage";
-import { api, ApiClientError } from "../lib/api";
+import { api, ApiClientError, setAuthExpiredHandler } from "../lib/api";
 import {
   getDefaultInputMode,
   saveDefaultInputMode,
@@ -48,6 +48,16 @@ export function App() {
   useEffect(() => {
     void checkSession();
   }, [checkSession]);
+
+  // 已登录状态下业务请求 401（会话过期）→ 返回登录页；登出后清除回调
+  useEffect(() => {
+    if (auth.status === "signedIn") {
+      setAuthExpiredHandler(() => setAuth({ status: "signedOut" }));
+    } else {
+      setAuthExpiredHandler(null);
+    }
+    return () => setAuthExpiredHandler(null);
+  }, [auth.status]);
 
   const handleModeChange = (mode: InputMode) => {
     setDefaultInputMode(mode);

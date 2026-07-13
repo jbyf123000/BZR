@@ -13,6 +13,13 @@ export class ApiClientError extends Error {
   }
 }
 
+// 会话过期回调：业务请求收到 401 时触发，由 App 注册以返回登录页
+let authExpiredHandler: (() => void) | null = null;
+
+export function setAuthExpiredHandler(fn: (() => void) | null): void {
+  authExpiredHandler = fn;
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -27,6 +34,10 @@ async function request<T>(
   });
 
   const json = (await res.json().catch(() => null)) as ApiResult<T> | null;
+  // 业务请求 401（会话过期）触发全局回调；/auth/ 路径由调用方自行处理
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    authExpiredHandler?.();
+  }
   if (!json) {
     throw new ApiClientError("服务返回了无法识别的响应。", res.status);
   }
