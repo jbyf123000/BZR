@@ -79,17 +79,19 @@ export function useVoiceRecorder(options: {
   }, [releaseTracks]);
 
   const handleStop = useCallback(async () => {
-    releaseTracks();
-
     if (cancelledRef.current) {
+      releaseTracks();
       setTranscript("");
       setState("idle");
       return;
     }
 
+    // 先从 chunks 创建 Blob，再释放资源（releaseTracks 会清空 chunksRef）
     const mimeType = mimeTypeRef.current ?? "audio/webm";
     const blob = new Blob(chunksRef.current, { type: mimeType });
     const durationMs = Date.now() - startedAtRef.current;
+
+    releaseTracks();
 
     // 空录音不存队列
     if (blob.size === 0) {
