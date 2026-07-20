@@ -4,6 +4,7 @@ import { LiveTranscript } from "./LiveTranscript";
 import { TextInputPanel } from "./TextInputPanel";
 import { UploadQueue } from "./UploadQueue";
 import { useVoiceRecorder } from "./useVoiceRecorder";
+import { useVoiceStream } from "./useVoiceStream";
 import { retryPendingUploads } from "./upload";
 import { VoiceButton } from "./VoiceButton";
 import { Waveform } from "./Waveform";
@@ -41,8 +42,19 @@ export function HomePage({
     ]);
   }, []);
 
+  // Phase 2 降级路径：保留原 useVoiceRecorder，提供 fallbackSaveAndUpload
   const recorder = useVoiceRecorder({
     onUploaded: (text) => addBubble(text, "voice"),
+  });
+
+  // Phase 3 流式优先：final 直接产生气泡；失败时回退到 Phase 2 上传路径
+  const stream = useVoiceStream({
+    onFinal: (text) => {
+      addBubble(text, "voice");
+    },
+    onFallbackToUpload: (blob, mimeType, durationMs) => {
+      void recorder.fallbackSaveAndUpload(blob, mimeType, durationMs);
+    },
   });
 
   // 应用启动时静默恢复待上传项（不加气泡）
@@ -52,11 +64,17 @@ export function HomePage({
 
   const handleModeChange = (mode: InputMode) => {
     if (mode === inputMode) return;
+    stream.cancel();
     recorder.cancel();
     setInputMode(mode);
   };
 
-  const { state, transcript } = recorder;
+  const { state } = stream;
+  // 流式未启动但降级触发时，recorder 的 transcript 也需要展示
+  const displayTranscript =
+    stream.partialTranscript ||
+    stream.finalTranscript ||
+    recorder.transcript;
 
   return (
     <main className="home-page page-layout">
@@ -95,24 +113,40 @@ export function HomePage({
               {(state === "recording" || state === "stopping") && (
                 <>
                   <Waveform active={state === "recording"} />
-                  <LiveTranscript text={transcript} />
+                  <LiveTranscript text={displayTranscript} />
                 </>
               )}
+              {state === "connecting" && (
+                <p>
+                  {stream.reconnectAttempt > 0
+                    ? `连接断开，正在重连（第 ${stream.reconnectAttempt} 次）...`
+                    : "正在连接识别服务..."}
+                </p>
+              )}
               {state === "permission_denied" && (
-                <p className="voice-error">{transcript || "无法使用麦克风，请检查浏览器权限后重试。"}</p>
+                <p className="voice-error">
+                  {displayTranscript || "无法使用麦克风，请检查浏览器权限后重试。"}
+                </p>
               )}
               {state === "requesting_permission" && <p>正在请求麦克风权限...</p>}
-              {state === "idle" && <p>按住按钮开始说话，松开后完成本次记录。</p>}
+              {state === "idle" && !displayTranscript && (
+                <p>按住按钮开始说话，松开后完成本次记录。</p>
+              )}
               {state === "transcribing_done" && (
-                <p className="voice-status__uploading">{transcript}</p>
+                <p className="voice-status__uploading">{displayTranscript}</p>
+              )}
+              {state === "pending_retry" && (
+                <p className="voice-error">
+                  {displayTranscript || "识别服务暂不可用，已保留录音，将通过备用通道上传。"}
+                </p>
               )}
             </div>
 
             <VoiceButton
               state={state}
-              onPressStart={() => void recorder.start()}
-              onPressEnd={recorder.stop}
-              onCancel={recorder.cancel}
+              onPressStart={() => void stream.start()}
+              onPressEnd={stream.stop}
+              onCancel={stream.cancel}
             />
           </div>
         ) : (

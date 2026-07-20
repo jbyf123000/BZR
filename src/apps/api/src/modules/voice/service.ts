@@ -172,3 +172,64 @@ function saveAudioFile(
   fs.renameSync(tmpPath, finalPath);
   return finalPath;
 }
+
+// 流式录音落盘 + 写 final_transcript（Phase 3）
+// 幂等：已存在且 completed 直接返回，不重复落盘
+export function saveStreamedAudio(input: {
+  clientSessionId: string;
+  audioBuffer: Buffer;
+  mimeType: string;
+  durationMs: number;
+  finalTranscript: string;
+  simulated: boolean;
+}): { session: VoiceSession; transcript: string; simulated: boolean } {
+  const existing = getVoiceSession(input.clientSessionId);
+  if (existing && existing.status === "completed") {
+    return {
+      session: existing,
+      transcript: existing.finalTranscript ?? "",
+      simulated: input.simulated,
+    };
+  }
+
+  const audioPath = saveAudioFile(
+    input.audioBuffer,
+    input.mimeType,
+    input.clientSessionId,
+  );
+
+  const now = new Date().toISOString();
+  const db = getDb();
+
+  if (existing) {
+    db.prepare(
+      `UPDATE voice_sessions
+       SET status = 'completed', ended_at = ?, duration_ms = ?, audio_path = ?, final_transcript = ?
+       WHERE id = ?`,
+    ).run(
+      now,
+      input.durationMs,
+      audioPath,
+      input.finalTranscript,
+      input.clientSessionId,
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO voice_sessions (id, status, started_at, ended_at, duration_ms, audio_path, final_transcript)
+       VALUES (?, 'completed', ?, ?, ?, ?, ?)`,
+    ).run(
+      input.clientSessionId,
+      now,
+      now,
+      input.durationMs,
+      audioPath,
+      input.finalTranscript,
+    );
+  }
+
+  return {
+    session: getVoiceSession(input.clientSessionId)!,
+    transcript: input.finalTranscript,
+    simulated: input.simulated,
+  };
+}

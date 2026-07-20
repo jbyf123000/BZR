@@ -1,5 +1,6 @@
 // 录音 hook：MIME 检测、getUserMedia、MediaRecorder、90s 上限、取消、资源释放
 // 录音完成后存入 IndexedDB 队列并触发上传
+// Phase 3 起此 hook 主要承担降级路径：流式失败时由 useVoiceStream 触发 fallbackSaveAndUpload
 import { useCallback, useEffect, useRef, useState } from "react";
 import { putRecording } from "../../lib/voice-queue";
 import { uploadRecording } from "./upload";
@@ -28,6 +29,12 @@ export interface VoiceRecorderController {
   start: () => Promise<void>;
   stop: () => void;
   cancel: () => void;
+  // Phase 3 降级入口：流式失败时，把已录好的完整音频交给 Phase 2 路径
+  fallbackSaveAndUpload: (
+    blob: Blob,
+    mimeType: string,
+    durationMs: number,
+  ) => Promise<void>;
 }
 
 export function useVoiceRecorder(options: {
@@ -216,5 +223,42 @@ export function useVoiceRecorder(options: {
     setState("idle");
   }, [releaseTracks]);
 
-  return { state, transcript, start, stop, cancel };
+  // Phase 3 降级入口：流式失败时，把已录好的完整音频存 IndexedDB 并触发上传
+  const fallbackSaveAndUpload = useCallback(
+    async (blob: Blob, mimeType: string, durationMs: number) => {
+      if (blob.size === 0) {
+        setState("idle");
+        return;
+      }
+      const clientSessionId = `voice_${crypto.randomUUID().slice(0, 12)}`;
+      const item = {
+        id: clientSessionId,
+        blob,
+        mimeType,
+        durationMs,
+        createdAt: new Date().toISOString(),
+        status: "pending" as const,
+      };
+
+      try {
+        await putRecording(item);
+      } catch {
+        // IndexedDB 不可用仍尝试上传
+      }
+
+      setState("transcribing_done");
+      setTranscript("流式识别不可用，已为您保留录音并通过备用通道上传。");
+
+      try {
+        const result = await uploadRecording(item);
+        setTranscript(result.transcript);
+        onUploadedRef.current(result.transcript);
+      } catch {
+        setTranscript("录音已保留，可在下方待上传列表重试。");
+      }
+    },
+    [],
+  );
+
+  return { state, transcript, start, stop, cancel, fallbackSaveAndUpload };
 }

@@ -184,3 +184,99 @@ export interface ApiError {
 }
 
 export type ApiResult<T> = ApiOk<T> | ApiError;
+
+// ============ Phase 3: WebSocket 流式 ASR 消息协议 ============
+
+/** 客户端 → 服务端 */
+export type VoiceStreamClientMessage =
+  | VoiceStreamStart
+  | VoiceStreamAudioChunk
+  | VoiceStreamStop
+  | VoiceStreamCancel;
+
+export interface VoiceStreamStart {
+  type: "start";
+  clientSessionId: string;
+  audio: {
+    format: string; // 如 "webm-opus" | "mp4" | "ogg-opus"
+    sampleRate: number; // Hz，如 16000
+  };
+}
+
+export interface VoiceStreamAudioChunk {
+  type: "audio_chunk";
+  sessionId: string;
+  seq: number; // 从 1 递增
+  timestampMs: number;
+  dataBase64: string;
+}
+
+export interface VoiceStreamStop {
+  type: "stop";
+  sessionId: string;
+  lastSeq: number;
+}
+
+export interface VoiceStreamCancel {
+  type: "cancel";
+  sessionId: string;
+}
+
+/** 服务端 → 客户端 */
+export type VoiceStreamServerMessage =
+  | VoiceStreamSessionStarted
+  | VoiceStreamAck
+  | VoiceStreamPartialTranscript
+  | VoiceStreamFinalTranscript
+  | VoiceStreamError
+  | VoiceStreamCancelled;
+
+export interface VoiceStreamSessionStarted {
+  type: "session_started";
+  sessionId: string;
+  clientSessionId: string;
+}
+
+export interface VoiceStreamAck {
+  type: "ack";
+  sessionId: string;
+  seq: number;
+}
+
+export interface VoiceStreamPartialTranscript {
+  type: "partial_transcript";
+  sessionId: string;
+  text: string;
+  isStable: boolean;
+}
+
+export interface VoiceStreamFinalTranscript {
+  type: "final_transcript";
+  sessionId: string;
+  text: string;
+  simulated: boolean;
+}
+
+export interface VoiceStreamError {
+  type: "error";
+  sessionId?: string;
+  code: VoiceStreamErrorCode;
+  message: string;
+}
+
+export interface VoiceStreamCancelled {
+  type: "cancelled";
+  sessionId: string;
+}
+
+/** 稳定内部错误码，前端据此切换 UI 状态 */
+export type VoiceStreamErrorCode =
+  | "INVALID_MESSAGE" // 消息格式错误
+  | "INVALID_SESSION" // 会话不存在或已结束
+  | "INVALID_SEQ" // seq 乱序或回退
+  | "UNSUPPORTED_AUDIO" // 音频格式不支持
+  | "ASR_AUTH_FAILED" // 第三方鉴权失败
+  | "ASR_RATE_LIMITED" // 第三方限流
+  | "ASR_TIMEOUT" // 第三方超时
+  | "ASR_ERROR" // 第三方其他错误
+  | "INTERNAL_ERROR"; // 服务端内部错误
