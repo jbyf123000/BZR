@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resetDbForTesting } from "../src/db/index.js";
-import { saveStreamedAudio, getVoiceSession } from "../src/modules/voice/service.js";
+import { saveStreamedAudio, getVoiceSession, ensureVoiceSession, updateVoiceSession } from "../src/modules/voice/service.js";
 import { MockAsrAdapter } from "../src/adapters/volcano-asr/index.js";
 
 let tmpDir: string;
@@ -66,22 +66,60 @@ describe("saveStreamedAudio（Phase 3 流式落盘）", () => {
     assert.equal(mtimeAfter, mtimeBefore); // 文件未被重写
   });
 
-  test("流式与 Phase 2 降级路径共用幂等键", () => {
-    // 流式先保存
-    const streamed = saveStreamedAudio({
-      clientSessionId: "voice_stream003",
-      audioBuffer: Buffer.from("streamed"),
-      mimeType: "audio/webm",
+  test("ASR 失败：status=failed 落盘，session 标记为 failed 而非 completed", () => {
+    const result = saveStreamedAudio({
+      clientSessionId: "voice_stream005",
+      audioBuffer: Buffer.from("failed-asr-audio"),
+      mimeType: "audio/pcm",
       durationMs: 2000,
-      finalTranscript: "流式转写",
-      simulated: false,
+      finalTranscript: null,
+      simulated: true,
+      status: "failed",
     });
 
-    // 降级路径（saveUploadedAudio 行为）也使用同一 clientSessionId 时应幂等
-    const session = getVoiceSession("voice_stream003");
-    assert.equal(session?.status, "completed");
-    assert.equal(session?.finalTranscript, "流式转写");
-    assert.equal(streamed.session.id, session?.id);
+    assert.equal(result.session.status, "failed");
+    assert.equal(result.simulated, true);
+    assert.ok(fs.existsSync(result.session.audioPath!));
+    // failed session 必须写 NULL 而非空字符串
+    assert.equal(result.session.finalTranscript, null);
+  });
+
+  test("ensureVoiceSession 创建 started 状态行，重复调用幂等", () => {
+    ensureVoiceSession("voice_stream006");
+    const session = getVoiceSession("voice_stream006");
+    assert.ok(session !== null);
+    assert.equal(session?.status, "started");
+    assert.ok(session?.startedAt);
+    // 幂等：再次调用不抛错
+    ensureVoiceSession("voice_stream006");
+    const session2 = getVoiceSession("voice_stream006");
+    assert.equal(session2?.status, "started");
+  });
+
+  test("saveStreamedAudio 从 failed 再到 completed 可更新", () => {
+    ensureVoiceSession("voice_stream007");
+    const failed = saveStreamedAudio({
+      clientSessionId: "voice_stream007",
+      audioBuffer: Buffer.from("first-failed"),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+      finalTranscript: "",
+      simulated: true,
+      status: "failed",
+    });
+    assert.equal(failed.session.status, "failed");
+
+    // 后续成功 ASR 可覆盖更新
+    const completed = saveStreamedAudio({
+      clientSessionId: "voice_stream007",
+      audioBuffer: Buffer.from("first-failed"),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+      finalTranscript: "更新后的转写",
+      simulated: false,
+    });
+    assert.equal(completed.session.status, "completed");
+    assert.equal(completed.transcript, "更新后的转写");
   });
 
   test("模拟标记 simulated=true 落盘", () => {
@@ -96,6 +134,115 @@ describe("saveStreamedAudio（Phase 3 流式落盘）", () => {
 
     assert.equal(result.simulated, true);
     assert.equal(result.session.status, "completed");
+  });
+
+  test("流式与 Phase 2 降级路径共用幂等键", () => {
+    // 流式先保存
+    const streamed = saveStreamedAudio({
+      clientSessionId: "voice_stream008",
+      audioBuffer: Buffer.from("streamed"),
+      mimeType: "audio/webm",
+      durationMs: 2000,
+      finalTranscript: "流式转写",
+      simulated: false,
+    });
+
+    // 降级路径（saveUploadedAudio 行为）也使用同一 clientSessionId 时应幂等
+    const session = getVoiceSession("voice_stream008");
+    assert.equal(session?.status, "completed");
+    assert.equal(session?.finalTranscript, "流式转写");
+    assert.equal(streamed.session.id, session?.id);
+  });
+
+  test("status=failed 无 final_transcript（DB 写 NULL）且可覆盖", () => {
+    // failed 落盘
+    saveStreamedAudio({
+      clientSessionId: "voice_stream009",
+      audioBuffer: Buffer.from("failed-audio"),
+      mimeType: "audio/pcm",
+      durationMs: 1500,
+      finalTranscript: null,
+      simulated: true,
+      status: "failed",
+    });
+
+    // 幂等：completed 才跳过；failed 应允许覆盖
+    const result = saveStreamedAudio({
+      clientSessionId: "voice_stream009",
+      audioBuffer: Buffer.from("failed-audio"),
+      mimeType: "audio/pcm",
+      durationMs: 1500,
+      finalTranscript: null,
+      simulated: true,
+      status: "failed",
+    });
+    assert.equal(result.session.status, "failed");
+    assert.equal(result.transcript, "");
+    // failed session DB 必须存 NULL 而非空字符串
+    assert.equal(result.session.finalTranscript, null);
+  });
+
+  test("ensureVoiceSession 后 cancel 可正确更新", () => {
+    ensureVoiceSession("voice_stream010");
+    const updated = updateVoiceSession("voice_stream010", { status: "cancelled" });
+    assert.ok(updated !== null);
+    assert.equal(updated.status, "cancelled");
+    assert.ok(updated.endedAt !== null);
+  });
+
+  test("updateVoiceSession 对不存在的 id 返回 null", () => {
+    const result = updateVoiceSession("voice_nonexistent", { status: "failed" });
+    assert.equal(result, null);
+  });
+
+  test("saveStreamedAudio status=failed 写入 NULL 不覆盖为 completed", () => {
+    // failed 写入
+    const f = saveStreamedAudio({
+      clientSessionId: "voice_stream011",
+      audioBuffer: Buffer.from("audio-data"),
+      mimeType: "audio/pcm",
+      durationMs: 1000,
+      finalTranscript: null,
+      simulated: true,
+      status: "failed",
+    });
+    assert.equal(f.session.status, "failed");
+    assert.equal(f.session.finalTranscript, null);
+
+    // 再次以 failed 写入，保持 failed
+    const f2 = saveStreamedAudio({
+      clientSessionId: "voice_stream011",
+      audioBuffer: Buffer.from("audio-data"),
+      mimeType: "audio/pcm",
+      durationMs: 1000,
+      finalTranscript: null,
+      simulated: true,
+      status: "failed",
+    });
+    assert.equal(f2.session.status, "failed");
+  });
+
+  test("重复 seq 与跳号模拟约束：同一 session 可写入多条记录", () => {
+    // 验证 saveStreamedAudio 在不同幂等键下不互相影响
+    const a = saveStreamedAudio({
+      clientSessionId: "voice_stream012",
+      audioBuffer: Buffer.from("audio-a"),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+      finalTranscript: "first",
+      simulated: false,
+    });
+    const b = saveStreamedAudio({
+      clientSessionId: "voice_stream013",
+      audioBuffer: Buffer.from("audio-b"),
+      mimeType: "audio/webm",
+      durationMs: 2000,
+      finalTranscript: "second",
+      simulated: false,
+    });
+    assert.notEqual(a.session.id, b.session.id);
+    assert.equal(a.session.finalTranscript, "first");
+    assert.equal(b.session.finalTranscript, "second");
   });
 });
 

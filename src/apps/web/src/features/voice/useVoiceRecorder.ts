@@ -30,10 +30,12 @@ export interface VoiceRecorderController {
   stop: () => void;
   cancel: () => void;
   // Phase 3 降级入口：流式失败时，把已录好的完整音频交给 Phase 2 路径
+  // clientSessionId 可选，与流式路径共用幂等键
   fallbackSaveAndUpload: (
     blob: Blob,
     mimeType: string,
     durationMs: number,
+    clientSessionId?: string,
   ) => Promise<void>;
 }
 
@@ -53,17 +55,19 @@ export function useVoiceRecorder(options: {
   const mimeTypeRef = useRef<string | null>(null);
   const startedAtRef = useRef<number>(0);
   const onUploadedRef = useRef(onUploaded);
+  const destroyedRef = useRef(false);
+  const genRef = useRef(0);
 
   useEffect(() => {
     onUploadedRef.current = onUploaded;
   }, [onUploaded]);
 
-  const clearMaxTimer = () => {
+  const clearMaxTimer = useCallback(() => {
     if (maxTimerRef.current) {
       clearTimeout(maxTimerRef.current);
       maxTimerRef.current = null;
     }
-  };
+  }, []);
 
   const releaseTracks = useCallback(() => {
     clearMaxTimer();
@@ -71,11 +75,13 @@ export function useVoiceRecorder(options: {
     streamRef.current = null;
     mediaRecorderRef.current = null;
     chunksRef.current = [];
-  }, []);
+  }, [clearMaxTimer]);
 
   // 组件卸载时释放资源
   useEffect(() => {
+    destroyedRef.current = false;
     return () => {
+      destroyedRef.current = true;
       const recorder = mediaRecorderRef.current;
       if (recorder && recorder.state !== "inactive") {
         recorder.onstop = null;
@@ -107,6 +113,7 @@ export function useVoiceRecorder(options: {
       return;
     }
 
+    const gen = ++genRef.current;
     const clientSessionId = `voice_${crypto.randomUUID().slice(0, 12)}`;
     const item = {
       id: clientSessionId,
@@ -124,11 +131,14 @@ export function useVoiceRecorder(options: {
       // IndexedDB 不可用仍尝试上传，但无法恢复
     }
 
+    if (destroyedRef.current || genRef.current !== gen) return;
+
     setState("transcribing_done");
     setTranscript("正在上传录音...");
 
     try {
       const result = await uploadRecording(item);
+      if (destroyedRef.current || genRef.current !== gen) return;
       setTranscript(result.transcript);
       onUploadedRef.current(result.transcript);
     } catch {
@@ -197,7 +207,7 @@ export function useVoiceRecorder(options: {
       setState("permission_denied");
       setTranscript("无法使用麦克风，请检查浏览器权限后重试。");
     }
-  }, [handleStop, releaseTracks, state]);
+  }, [handleStop, releaseTracks, state, clearMaxTimer]);
 
   const stop = useCallback(() => {
     if (state === "requesting_permission") {
@@ -208,7 +218,7 @@ export function useVoiceRecorder(options: {
     clearMaxTimer();
     setState("stopping");
     mediaRecorderRef.current?.stop();
-  }, [state]);
+  }, [state, clearMaxTimer]);
 
   const cancel = useCallback(() => {
     cancelledRef.current = true;
@@ -221,18 +231,19 @@ export function useVoiceRecorder(options: {
     releaseTracks();
     setTranscript("");
     setState("idle");
-  }, [releaseTracks]);
+  }, [releaseTracks, clearMaxTimer]);
 
   // Phase 3 降级入口：流式失败时，把已录好的完整音频存 IndexedDB 并触发上传
+  // 沿用流式路径的 clientSessionId（若提供），保证降级与流式共用同一幂等键
   const fallbackSaveAndUpload = useCallback(
-    async (blob: Blob, mimeType: string, durationMs: number) => {
+    async (blob: Blob, mimeType: string, durationMs: number, clientSessionId?: string) => {
       if (blob.size === 0) {
         setState("idle");
         return;
       }
-      const clientSessionId = `voice_${crypto.randomUUID().slice(0, 12)}`;
+      const sessionId = clientSessionId ?? `voice_${crypto.randomUUID().slice(0, 12)}`;
       const item = {
-        id: clientSessionId,
+        id: sessionId,
         blob,
         mimeType,
         durationMs,
@@ -246,11 +257,21 @@ export function useVoiceRecorder(options: {
         // IndexedDB 不可用仍尝试上传
       }
 
+      // cancel/unmount 后的迟到回调
+      if (cancelledRef.current || releaseRequestedRef.current || destroyedRef.current) {
+        setState("idle");
+        return;
+      }
+
       setState("transcribing_done");
       setTranscript("流式识别不可用，已为您保留录音并通过备用通道上传。");
 
       try {
         const result = await uploadRecording(item);
+        if (cancelledRef.current || releaseRequestedRef.current || destroyedRef.current) {
+          setState("idle");
+          return;
+        }
         setTranscript(result.transcript);
         onUploadedRef.current(result.transcript);
       } catch {

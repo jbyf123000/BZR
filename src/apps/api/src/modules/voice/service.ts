@@ -46,6 +46,19 @@ export function createVoiceSession(): VoiceSession {
   );
 }
 
+// 确保指定 id 的 voice_session 行存在（用于 WS start 时创建，方便后续 cancel/stop 更新）
+export function ensureVoiceSession(id: string): void {
+  const db = getDb();
+  const existing = db
+    .prepare("SELECT id FROM voice_sessions WHERE id = ?")
+    .get(id) as VoiceSessionRow | undefined;
+  if (existing) return;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO voice_sessions (id, status, started_at) VALUES (?, 'started', ?)`,
+  ).run(id, now);
+}
+
 export function updateVoiceSession(
   id: string,
   updates: Partial<{
@@ -63,6 +76,14 @@ export function updateVoiceSession(
     .prepare("SELECT * FROM voice_sessions WHERE id = ?")
     .get(id) as VoiceSessionRow | undefined;
   if (!existing) return null;
+
+  // 防止 completed/cancelled 被回退到 failed
+  if (
+    (existing.status === "completed" || existing.status === "cancelled") &&
+    updates.status === "failed"
+  ) {
+    return rowToVoiceSession(existing);
+  }
 
   const now = new Date().toISOString();
   const endedAt =
@@ -135,7 +156,7 @@ export function saveUploadedAudio(input: {
   if (existing) {
     db.prepare(
       `UPDATE voice_sessions
-       SET status = 'completed', ended_at = ?, duration_ms = ?, audio_path = ?, final_transcript = ?
+       SET status = 'completed', ended_at = ?, duration_ms = ?, audio_path = ?, final_transcript = ?, error_code = NULL, error_message = NULL
        WHERE id = ?`,
     ).run(now, input.durationMs, audioPath, transcript, input.clientSessionId);
   } else {
@@ -162,7 +183,9 @@ function saveAudioFile(
     ? "webm"
     : mimeType.includes("mp4")
       ? "m4a"
-      : "bin";
+      : mimeType.includes("pcm")
+        ? "pcm"
+        : "bin";
   const filename = `${id}.${ext}`;
   const finalPath = path.join(config.AUDIO_STORAGE_DIR, filename);
   const tmpPath = `${finalPath}.tmp`;
@@ -175,14 +198,19 @@ function saveAudioFile(
 
 // 流式录音落盘 + 写 final_transcript（Phase 3）
 // 幂等：已存在且 completed 直接返回，不重复落盘
+// finalTranscript 为 null 时不写 final_transcript 列（保持 NULL），用于 ASR 失败路径
 export function saveStreamedAudio(input: {
   clientSessionId: string;
   audioBuffer: Buffer;
   mimeType: string;
   durationMs: number;
-  finalTranscript: string;
+  finalTranscript: string | null;
   simulated: boolean;
+  status?: VoiceSessionStatus; // 默认 "completed"；ASR 失败时可传 "failed"
 }): { session: VoiceSession; transcript: string; simulated: boolean } {
+  const targetStatus = input.status ?? "completed";
+  // failed 状态强制不写 final_transcript（保持 NULL）
+  const dbFinalTranscript = targetStatus === "failed" ? null : input.finalTranscript;
   const existing = getVoiceSession(input.clientSessionId);
   if (existing && existing.status === "completed") {
     return {
@@ -202,34 +230,37 @@ export function saveStreamedAudio(input: {
   const db = getDb();
 
   if (existing) {
-    db.prepare(
-      `UPDATE voice_sessions
-       SET status = 'completed', ended_at = ?, duration_ms = ?, audio_path = ?, final_transcript = ?
-       WHERE id = ?`,
-    ).run(
-      now,
-      input.durationMs,
-      audioPath,
-      input.finalTranscript,
-      input.clientSessionId,
-    );
+    if (targetStatus === "completed") {
+      db.prepare(
+        `UPDATE voice_sessions
+         SET status = 'completed', ended_at = ?, duration_ms = ?, audio_path = ?, final_transcript = ?, error_code = NULL, error_message = NULL
+         WHERE id = ?`,
+      ).run(now, input.durationMs, audioPath, dbFinalTranscript, input.clientSessionId);
+    } else {
+      db.prepare(
+        `UPDATE voice_sessions
+         SET status = ?, ended_at = ?, duration_ms = ?, audio_path = ?, final_transcript = ?
+         WHERE id = ?`,
+      ).run(targetStatus, now, input.durationMs, audioPath, dbFinalTranscript, input.clientSessionId);
+    }
   } else {
     db.prepare(
       `INSERT INTO voice_sessions (id, status, started_at, ended_at, duration_ms, audio_path, final_transcript)
-       VALUES (?, 'completed', ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       input.clientSessionId,
+      targetStatus,
       now,
       now,
       input.durationMs,
       audioPath,
-      input.finalTranscript,
+      dbFinalTranscript,
     );
   }
 
   return {
     session: getVoiceSession(input.clientSessionId)!,
-    transcript: input.finalTranscript,
+    transcript: input.finalTranscript ?? "",
     simulated: input.simulated,
   };
 }

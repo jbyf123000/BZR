@@ -52,8 +52,8 @@ export function HomePage({
     onFinal: (text) => {
       addBubble(text, "voice");
     },
-    onFallbackToUpload: (blob, mimeType, durationMs) => {
-      void recorder.fallbackSaveAndUpload(blob, mimeType, durationMs);
+    onFallbackToUpload: (blob, mimeType, durationMs, clientSessionId) => {
+      void recorder.fallbackSaveAndUpload(blob, mimeType, durationMs, clientSessionId);
     },
   });
 

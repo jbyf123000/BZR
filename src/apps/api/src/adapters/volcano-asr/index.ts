@@ -1,10 +1,14 @@
 // ASR adapter：第三方语音识别协议封装
 // 真实火山/豆包 adapter 在凭据齐全时启用，否则使用 Mock
+// 火山协议：大模型流式语音识别（bigmodel_async），二进制帧 + JSON 元数据 + PCM 裸流
+// 参考：docs/phases/PHASE_3_VOLCANO_INTEGRATION.md §4 帧结构、§5.3 错误码映射
+import WebSocket from "ws";
+import { randomUUID } from "node:crypto";
 import config from "../../config/index.js";
 
 export interface AsrStartInput {
   sessionId: string;
-  audioFormat: string; // 如 "webm-opus" | "mp4" | "ogg-opus"
+  audioFormat: string; // 如 "pcm" | "webm-opus" | "mp4" | "ogg-opus"
   sampleRate: number; // Hz
 }
 
@@ -26,6 +30,189 @@ export interface AsrAdapter {
   start(input: AsrStartInput): Promise<AsrStream>;
 }
 
+// ============ 火山二进制协议：帧类型常量 ============
+
+export const MSG_TYPE_FULL_CLIENT_REQUEST = 0b0001;
+export const MSG_TYPE_AUDIO_ONLY_REQUEST = 0b0010;
+export const MSG_TYPE_FULL_SERVER_RESPONSE = 0b1001;
+export const MSG_TYPE_ERROR = 0b1111;
+
+export const FLAG_NO_SEQUENCE = 0b0000;
+export const FLAG_POSITIVE_SEQUENCE = 0b0001;
+export const FLAG_LAST_PACKET_NO_SEQ = 0b0010;
+export const FLAG_NEGATIVE_SEQUENCE = 0b0011;
+
+export const SERIALIZATION_NONE = 0b0000;
+export const SERIALIZATION_JSON = 0b0001;
+
+export const COMPRESSION_NONE = 0b0000;
+
+const PROTOCOL_VERSION = 0b0001;
+const HEADER_SIZE_WORDS = 0b0001; // 4 字节 = 1 个 32bit 字
+
+// ============ 帧封装（导出供单元测试） ============
+
+export function buildFrame(
+  messageType: number,
+  flags: number,
+  serialization: number,
+  compression: number,
+  payload: Buffer,
+): Buffer {
+  const header = Buffer.alloc(4);
+  header[0] = (PROTOCOL_VERSION << 4) | HEADER_SIZE_WORDS;
+  header[1] = (messageType << 4) | flags;
+  header[2] = (serialization << 4) | compression;
+  header[3] = 0x00;
+
+  const sizeBuf = Buffer.alloc(4);
+  sizeBuf.writeUInt32BE(payload.length, 0);
+
+  return Buffer.concat([header, sizeBuf, payload]);
+}
+
+// Full Client Request（首帧，JSON 元数据）
+export function buildFullClientRequest(payloadJson: object): Buffer {
+  const payload = Buffer.from(JSON.stringify(payloadJson), "utf-8");
+  return buildFrame(
+    MSG_TYPE_FULL_CLIENT_REQUEST,
+    FLAG_NO_SEQUENCE,
+    SERIALIZATION_JSON,
+    COMPRESSION_NONE,
+    payload,
+  );
+}
+
+// Audio Only Request（音频数据帧，可带 sequence）
+export function buildAudioOnlyRequest(
+  audioData: Buffer,
+  sequence: number | null,
+  isLast: boolean,
+): Buffer {
+  let flags: number;
+  if (isLast && sequence !== null && sequence < 0) {
+    flags = FLAG_NEGATIVE_SEQUENCE;
+  } else if (isLast) {
+    flags = FLAG_LAST_PACKET_NO_SEQ;
+  } else if (sequence !== null) {
+    flags = FLAG_POSITIVE_SEQUENCE;
+  } else {
+    flags = FLAG_NO_SEQUENCE;
+  }
+
+  const header = Buffer.alloc(4);
+  header[0] = (PROTOCOL_VERSION << 4) | HEADER_SIZE_WORDS;
+  header[1] = (MSG_TYPE_AUDIO_ONLY_REQUEST << 4) | flags;
+  header[2] = (SERIALIZATION_NONE << 4) | COMPRESSION_NONE;
+  header[3] = 0x00;
+
+  const buffers: Buffer[] = [header];
+
+  // 带 sequence 时写入 4 字节大端有符号整数
+  if (
+    (flags === FLAG_POSITIVE_SEQUENCE || flags === FLAG_NEGATIVE_SEQUENCE) &&
+    sequence !== null
+  ) {
+    const seqBuf = Buffer.alloc(4);
+    seqBuf.writeInt32BE(sequence, 0);
+    buffers.push(seqBuf);
+  }
+
+  const sizeBuf = Buffer.alloc(4);
+  sizeBuf.writeUInt32BE(audioData.length, 0);
+  buffers.push(sizeBuf, audioData);
+
+  return Buffer.concat(buffers);
+}
+
+// ============ 帧解析（导出供单元测试） ============
+
+export interface ParsedFrame {
+  messageType: number;
+  flags: number;
+  sequence?: number;
+  errorCode?: number;
+  payload: Buffer;
+}
+
+const MAX_PAYLOAD_SIZE = 1024 * 1024; // 1MB
+
+export function parseFrame(data: Buffer): ParsedFrame | null {
+  if (data.length < 4) return null;
+
+  // 严格校验协议头部字段
+  const version = (data[0] >> 4) & 0x0f;
+  const headerSizeWords = data[0] & 0x0f;
+  if (version !== PROTOCOL_VERSION) return null;       // 仅支持版本 1
+  if (headerSizeWords !== HEADER_SIZE_WORDS) return null; // 仅支持 4 字节 header
+
+  const messageType = (data[1] >> 4) & 0x0f;
+  // 服务端只应返回 FULL_SERVER_RESPONSE 或 ERROR
+  if (messageType !== MSG_TYPE_FULL_SERVER_RESPONSE && messageType !== MSG_TYPE_ERROR) return null;
+
+  const flags = data[1] & 0x0f;
+  // 服务端只应使用 FLAG_NO_SEQUENCE 或 FLAG_POSITIVE_SEQUENCE
+  if (flags !== FLAG_NO_SEQUENCE && flags !== FLAG_POSITIVE_SEQUENCE) return null;
+
+  const serialization = (data[2] >> 4) & 0x0f;
+  // 服务端只应使用 SERIALIZATION_NONE 或 SERIALIZATION_JSON
+  if (serialization !== SERIALIZATION_NONE && serialization !== SERIALIZATION_JSON) return null;
+
+  const compression = data[2] & 0x0f;
+  if (compression !== COMPRESSION_NONE) return null; // 不支持压缩
+
+  const reserved = data[3];
+  if (reserved !== 0x00) return null; // reserved 必须为 0
+
+  let offset = 4;
+  let sequence: number | undefined;
+  let errorCode: number | undefined;
+
+  if (flags === FLAG_POSITIVE_SEQUENCE) {
+    if (data.length < offset + 4) return null;
+    sequence = data.readInt32BE(offset);
+    offset += 4;
+  }
+
+  if (messageType === MSG_TYPE_ERROR) {
+    if (data.length < offset + 4) return null;
+    errorCode = data.readUInt32BE(offset);
+    offset += 4;
+  }
+
+  if (data.length < offset + 4) return null;
+  const payloadSize = data.readUInt32BE(offset);
+  offset += 4;
+
+  if (payloadSize > MAX_PAYLOAD_SIZE) return null;
+  if (data.length < offset + payloadSize) return null;
+  // 拒绝非精确剩余字节（有额外数据）
+  if (data.length !== offset + payloadSize) return null;
+  const payload = data.subarray(offset, offset + payloadSize);
+
+  return { messageType, flags, sequence, errorCode, payload };
+}
+
+// ============ 火山数字错误码 → 语义化 code（供 gateway mapAsrErrorCode 识别） ============
+// 映射表见 PHASE_3_VOLCANO_INTEGRATION.md §5.3
+
+export function mapVolcanoErrorCode(volcanoCode: number): string {
+  switch (volcanoCode) {
+    case 45000001: // 请求参数无效
+    case 45000002: // 空音频
+      return "INVALID_MESSAGE";
+    case 45000081: // 等包超时
+      return "ASR_TIMEOUT";
+    case 45000151: // 音频格式不正确
+      return "UNSUPPORTED_AUDIO";
+    case 55000031: // 服务器繁忙
+      return "ASR_RATE_LIMITED";
+    default:
+      if (volcanoCode >= 55000000) return "ASR_ERROR"; // 55xxxxx 服务内部错误
+      return "ASR_ERROR";
+  }
+}
+
 // ============ Mock 实现（开发/测试用） ============
 
 class MockAsrStream implements AsrStream {
@@ -36,6 +223,7 @@ class MockAsrStream implements AsrStream {
   private cancelled = false;
   private stopped = false;
   private partialTimer: NodeJS.Timeout | null = null;
+  private stopTimer: NodeJS.Timeout | null = null;
 
   async sendAudioChunk(chunk: Buffer): Promise<void> {
     if (this.cancelled || this.stopped) return;
@@ -44,6 +232,7 @@ class MockAsrStream implements AsrStream {
     // 模拟 partial：收到 4 片（约 1 秒）后给一次 partial
     if (this.chunks.length === 4 && !this.partialTimer) {
       this.partialTimer = setTimeout(() => {
+        this.partialTimer = null;
         if (!this.cancelled && !this.stopped && this.partialCb) {
           this.partialCb("[Mock] 正在识别...");
         }
@@ -60,7 +249,8 @@ class MockAsrStream implements AsrStream {
     }
 
     // 模拟 final：500ms 后返回
-    setTimeout(() => {
+    this.stopTimer = setTimeout(() => {
+      this.stopTimer = null;
       if (!this.cancelled && this.finalCb) {
         const seconds = Math.max(
           1,
@@ -78,6 +268,10 @@ class MockAsrStream implements AsrStream {
     if (this.partialTimer) {
       clearTimeout(this.partialTimer);
       this.partialTimer = null;
+    }
+    if (this.stopTimer) {
+      clearTimeout(this.stopTimer);
+      this.stopTimer = null;
     }
     this.chunks = [];
   }
@@ -101,34 +295,200 @@ export class MockAsrAdapter implements AsrAdapter {
   }
 }
 
-// ============ 真实火山/豆包 adapter 骨架（凭据齐全时启用） ============
+// ============ 真实火山/豆包 adapter（凭据齐全时启用） ============
+// 注意：密钥仅在本文件后端使用，禁止写入日志、错误消息、响应体
 
-/**
- * TODO Phase 3 真实接入：
- * - 使用 VOLCANO_ASR_WS_URL 建立到火山引擎的 WebSocket 连接
- * - 按官方协议发送鉴权帧、配置帧、音频分片
- * - 解析 partial/final/error 响应
- * - 第三方错误码映射到 VoiceStreamErrorCode
- *
- * 凭据来源：config.VOLCANO_ASR_APP_ID / ACCESS_KEY / SECRET_KEY / WS_URL
- * 禁止：日志打印密钥、把密钥写入错误消息
- */
+// 携带稳定内部错误码的连接错误，供 gateway catch 提取准确 code
+export class AsrConnectionError extends Error {
+  public code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+    this.name = "AsrConnectionError";
+  }
+}
+
+interface VolcanoResultPayload {
+  result?: {
+    text?: string;
+    utterances?: Array<{ definite?: boolean }>;
+  };
+}
+
 class VolcanoAsrStream implements AsrStream {
+  private ws: WebSocket | null = null;
+  private sessionId: string;
   private partialCb: ((text: string) => void) | null = null;
   private finalCb: ((text: string) => void) | null = null;
   private errorCb: ((error: AsrError) => void) | null = null;
+  private seq = 1;
+  private stopped = false;
+  private cancelled = false;
+  private finalEmitted = false;
 
-  async sendAudioChunk(_chunk: Buffer): Promise<void> {
-    // TODO: 发送到火山 WebSocket
-    throw new Error("Volcano ASR 真实接入尚未实现，请配置 Mock 模式。");
+  constructor(input: AsrStartInput) {
+    this.sessionId = input.sessionId;
+  }
+
+  connect(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const url = config.VOLCANO_ASR_WS_URL;
+      const requestId = randomUUID();
+
+      // 新版控制台：X-Api-Key = APP ID；旧版控制台：Authorization: Bearer;{ACCESS_KEY}
+      const headers: Record<string, string> = {
+        "X-Api-Resource-Id": config.VOLCANO_ASR_RESOURCE_ID,
+        "X-Api-Request-Id": requestId,
+        "X-Api-Sequence": "-1",
+      };
+      if (config.VOLCANO_ASR_ACCESS_KEY) {
+        headers["Authorization"] = `Bearer;${config.VOLCANO_ASR_ACCESS_KEY}`;
+      } else {
+        headers["X-Api-Key"] = config.VOLCANO_ASR_APP_ID;
+      }
+
+      let settled = false;
+      const ws = new WebSocket(url, { headers });
+      this.ws = ws;
+
+      // 握手阶段 HTTP 非 101 响应（401/403 等）——ws 库先触发此事件再触发 error
+      ws.on("unexpected-response", (_req, res) => {
+        if (settled) return;
+        settled = true;
+        const isAuth = res.statusCode === 401 || res.statusCode === 403;
+        const code = isAuth ? "ASR_AUTH_FAILED" : "ASR_ERROR";
+        reject(new AsrConnectionError(code, "识别服务连接失败。"));
+      });
+
+      ws.on("open", () => {
+        // 首帧：Full Client Request（JSON 元数据，PCM 16k/16bit/mono）
+        const fullRequest = buildFullClientRequest({
+          user: { uid: "bzr-teacher" },
+          audio: {
+            format: "pcm",
+            rate: 16000,
+            bits: 16,
+            channel: 1,
+            codec: "raw",
+          },
+          request: {
+            model_name: "bigmodel",
+            enable_punc: true,
+            result_type: "full",
+            show_utterances: true,
+          },
+        });
+        try {
+          ws.send(fullRequest);
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        } catch (err) {
+          if (!settled) {
+            settled = true;
+            reject(new AsrConnectionError("ASR_ERROR", "识别服务连接失败。"));
+          }
+        }
+      });
+
+      ws.on("message", (data: Buffer) => {
+        const frame = parseFrame(data);
+        if (!frame) return;
+
+        if (frame.messageType === MSG_TYPE_FULL_SERVER_RESPONSE) {
+          try {
+            const json = JSON.parse(
+              frame.payload.toString("utf-8"),
+            ) as VolcanoResultPayload;
+            this.handleResponse(json);
+          } catch {
+            // 忽略无法解析的响应帧
+          }
+        } else if (frame.messageType === MSG_TYPE_ERROR) {
+          const mapped = mapVolcanoErrorCode(frame.errorCode ?? 0);
+          this.errorCb?.({
+            code: mapped,
+            message: "识别服务返回错误。",
+          });
+        }
+      });
+
+      ws.on("error", (err) => {
+        // 握手阶段 401/403 → 鉴权失败；其余 → 通用错误
+        const msg = err.message ?? "";
+        const isAuth = msg.includes("401") || msg.includes("403");
+        // 连接建立后注册了 errorCb → 通过回调通知；否则抛出稳定码错误
+        if (this.errorCb) {
+          this.errorCb({
+            code: isAuth ? "ASR_AUTH_FAILED" : "ASR_ERROR",
+            message: "识别服务连接失败。",
+          });
+        }
+        if (!settled) {
+          settled = true;
+          reject(isAuth ? new AsrConnectionError("ASR_AUTH_FAILED", "识别服务连接失败。") : err);
+        }
+      });
+
+      ws.on("close", () => {
+        if (!this.cancelled && !this.stopped) {
+          this.errorCb?.({
+            code: "ASR_ERROR",
+            message: "识别服务连接中断。",
+          });
+        }
+      });
+    });
+  }
+
+  private handleResponse(json: VolcanoResultPayload): void {
+    if (this.cancelled || this.finalEmitted) return;
+
+    const text = json?.result?.text;
+    if (typeof text === "string") {
+      this.partialCb?.(text);
+    }
+
+    // final 只在 definite=true 分句且已 stop 且有非空文本时触发
+    const utterances = json?.result?.utterances;
+    if (Array.isArray(utterances)) {
+      const hasDefinite = utterances.some((u) => u?.definite === true);
+      if (hasDefinite && this.stopped && !this.finalEmitted && typeof text === "string" && text.length > 0) {
+        this.finalEmitted = true;
+        this.finalCb?.(text);
+      }
+    }
+  }
+
+  async sendAudioChunk(chunk: Buffer): Promise<void> {
+    if (this.cancelled || this.stopped) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new AsrConnectionError("ASR_ERROR", "识别服务连接中断。");
+    }
+    const frame = buildAudioOnlyRequest(chunk, this.seq++, false);
+    try { this.ws.send(frame); } catch {
+      throw new AsrConnectionError("ASR_ERROR", "识别服务连接中断。");
+    }
   }
 
   async stop(): Promise<void> {
-    // TODO: 发送结束帧并等待 final
+    if (this.cancelled || this.stopped) return;
+    this.stopped = true;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new AsrConnectionError("ASR_ERROR", "识别服务连接中断。");
+    }
+    const frame = buildAudioOnlyRequest(Buffer.alloc(0), -this.seq, true);
+    this.ws.send(frame);
   }
 
   async cancel(): Promise<void> {
-    // TODO: 关闭连接
+    if (this.cancelled) return;
+    this.cancelled = true;
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
   }
 
   onPartial(cb: (text: string) => void): void {
@@ -145,20 +505,22 @@ class VolcanoAsrStream implements AsrStream {
 }
 
 export class VolcanoAsrAdapter implements AsrAdapter {
-  async start(_input: AsrStartInput): Promise<AsrStream> {
-    // TODO: 鉴权、建立到火山的 WebSocket、返回 stream
-    return new VolcanoAsrStream();
+  async start(input: AsrStartInput): Promise<AsrStream> {
+    const stream = new VolcanoAsrStream(input);
+    await stream.connect();
+    return stream;
   }
 }
 
 // ============ 工厂：按配置选择 ============
 
 export function createAsrAdapter(): AsrAdapter {
+  // 新版控制台：APP_ID + WS_URL + RESOURCE_ID 即可
+  // 旧版控制台：还需 ACCESS_KEY（SECRET_KEY 预留）
   const hasCredentials =
     config.VOLCANO_ASR_APP_ID &&
-    config.VOLCANO_ASR_ACCESS_KEY &&
-    config.VOLCANO_ASR_SECRET_KEY &&
-    config.VOLCANO_ASR_WS_URL;
+    config.VOLCANO_ASR_WS_URL &&
+    config.VOLCANO_ASR_RESOURCE_ID;
 
   if (hasCredentials) {
     return new VolcanoAsrAdapter();
