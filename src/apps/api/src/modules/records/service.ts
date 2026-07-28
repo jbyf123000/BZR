@@ -1,5 +1,6 @@
 import { getDb, transaction } from "../../db/index.js";
 import type { StudentRecord, RecordType } from "@bzr/shared";
+import { getVoiceSession } from "../voice/service.js";
 
 interface RecordRow {
   id: string;
@@ -16,8 +17,19 @@ interface RecordRow {
   normalized_text: string | null;
   ai_structured_json: string | null;
   confirmed_by_teacher: number;
+  voice_session_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export class RecordServiceError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "RecordServiceError";
+  }
 }
 
 function rowToStudentRecord(row: RecordRow): StudentRecord {
@@ -38,9 +50,31 @@ function rowToStudentRecord(row: RecordRow): StudentRecord {
       ? JSON.parse(row.ai_structured_json)
       : null,
     confirmedByTeacher: Boolean(row.confirmed_by_teacher),
+    voiceSessionId: row.voice_session_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function getRecordByVoiceSessionId(
+  voiceSessionId: string,
+): StudentRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM records WHERE voice_session_id = ?")
+    .get(voiceSessionId) as RecordRow | undefined;
+  if (!row) return null;
+  return rowToStudentRecord(row);
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const message = error.message.toLowerCase();
+  return (
+    message.includes("unique") ||
+    message.includes("constraint") ||
+    (error as { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE"
+  );
 }
 
 export function listRecords(filter?: {
@@ -82,9 +116,10 @@ export function listRecords(filter?: {
   sql += " ORDER BY r.occurred_at DESC";
 
   const stmt = db.prepare(sql);
-  const rows = params.length > 0
-    ? stmt.all(...params) as RecordRow[]
-    : stmt.all() as RecordRow[];
+  const rows =
+    params.length > 0
+      ? (stmt.all(...params) as RecordRow[])
+      : (stmt.all() as RecordRow[]);
   return rows.map(rowToStudentRecord);
 }
 
@@ -117,58 +152,168 @@ export function createRecord(input: {
     content: string;
   }>;
   voiceSessionId?: string;
-}): { record: StudentRecord; createdReminderIds: string[] } {
-  const db = getDb();
-  const now = new Date().toISOString();
-  const id = `rec_${crypto.randomUUID().slice(0, 8)}`;
-
-  const createdReminderIds = transaction(() => {
-    db.prepare(
-      `INSERT INTO records (id, type, occurred_at, title, summary, details, involved_people_json, teacher_action, follow_up, source, raw_transcript, normalized_text, ai_structured_json, confirmed_by_teacher, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-      `,
-    ).run(
-      id,
-      input.type,
-      input.occurredAt,
-      input.title,
-      input.summary,
-      input.details ?? null,
-      JSON.stringify(input.involvedPeople ?? []),
-      input.teacherAction ?? null,
-      input.followUp ?? null,
-      input.source,
-      input.rawTranscript ?? null,
-      input.normalizedText ?? null,
-      input.aiStructuredJson ? JSON.stringify(input.aiStructuredJson) : null,
-      now,
-      now,
+}): {
+  record: StudentRecord;
+  createdReminderIds: string[];
+  created: boolean;
+} {
+  const uniqueStudentIds = [...new Set(input.studentIds)];
+  if (uniqueStudentIds.length === 0) {
+    throw new RecordServiceError(
+      "VALIDATION_ERROR",
+      "必须关联至少一名学生。",
     );
+  }
+  if (uniqueStudentIds.length !== input.studentIds.length) {
+    throw new RecordServiceError(
+      "VALIDATION_ERROR",
+      "学生列表不能包含重复项。",
+    );
+  }
 
-    for (const studentId of input.studentIds) {
-      db.prepare(
-        `INSERT INTO record_students (record_id, student_id, role) VALUES (?, ?, ?)`,
-      ).run(id, studentId, "primary");
+  if (input.voiceSessionId && input.source !== "voice") {
+    throw new RecordServiceError(
+      "VALIDATION_ERROR",
+      "voiceSessionId 仅可与 source=voice 一起使用。",
+    );
+  }
+
+  if (input.source === "voice") {
+    if (!input.voiceSessionId || !input.rawTranscript) {
+      throw new RecordServiceError(
+        "VALIDATION_ERROR",
+        "语音记录必须提供 voiceSessionId 和 rawTranscript。",
+      );
     }
 
-    const reminderIds: string[] = [];
-    if (input.reminders) {
-      for (const rem of input.reminders) {
-        const remId = `rem_${crypto.randomUUID().slice(0, 8)}`;
+    const session = getVoiceSession(input.voiceSessionId);
+    if (!session) {
+      throw new RecordServiceError(
+        "VOICE_SESSION_NOT_FOUND",
+        "未找到对应的语音会话。",
+      );
+    }
+    if (session.status !== "completed") {
+      throw new RecordServiceError(
+        "VOICE_SESSION_NOT_COMPLETED",
+        "语音会话尚未完成，无法保存记录。",
+      );
+    }
+    const finalTranscript = session.finalTranscript?.trim() ?? "";
+    if (!finalTranscript) {
+      throw new RecordServiceError(
+        "VOICE_SESSION_NOT_COMPLETED",
+        "语音会话没有可用的最终转写。",
+      );
+    }
+    if (finalTranscript !== input.rawTranscript) {
+      throw new RecordServiceError(
+        "VOICE_TRANSCRIPT_MISMATCH",
+        "提交的转写与服务端语音会话不一致。",
+      );
+    }
+
+    const existing = getRecordByVoiceSessionId(input.voiceSessionId);
+    if (existing) {
+      return { record: existing, createdReminderIds: [], created: false };
+    }
+  }
+
+  const db = getDb();
+  for (const studentId of uniqueStudentIds) {
+    const student = db
+      .prepare("SELECT id FROM students WHERE id = ?")
+      .get(studentId) as { id: string } | undefined;
+    if (!student) {
+      throw new RecordServiceError(
+        "VALIDATION_ERROR",
+        "存在无效的学生，请重新选择。",
+      );
+    }
+  }
+
+  const now = new Date().toISOString();
+  const id = `rec_${crypto.randomUUID().slice(0, 8)}`;
+  const voiceSessionId =
+    input.source === "voice" ? (input.voiceSessionId ?? null) : null;
+
+  try {
+    const createdReminderIds = transaction(() => {
+      if (voiceSessionId) {
+        const existing = getRecordByVoiceSessionId(voiceSessionId);
+        if (existing) {
+          return null;
+        }
+      }
+
+      db.prepare(
+        `INSERT INTO records (
+           id, type, occurred_at, title, summary, details, involved_people_json,
+           teacher_action, follow_up, source, raw_transcript, normalized_text,
+           ai_structured_json, confirmed_by_teacher, voice_session_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+      ).run(
+        id,
+        input.type,
+        input.occurredAt,
+        input.title,
+        input.summary,
+        input.details ?? null,
+        JSON.stringify(input.involvedPeople ?? []),
+        input.teacherAction ?? null,
+        input.followUp ?? null,
+        input.source,
+        input.rawTranscript ?? null,
+        input.normalizedText ?? null,
+        input.aiStructuredJson ? JSON.stringify(input.aiStructuredJson) : null,
+        voiceSessionId,
+        now,
+        now,
+      );
+
+      for (const studentId of uniqueStudentIds) {
         db.prepare(
-          `INSERT INTO reminders (id, student_id, record_id, due_at, content, status, created_at)
-           VALUES (?, ?, ?, ?, ?, 'pending', ?)
-          `,
-        ).run(remId, rem.studentId ?? null, id, rem.dueAt, rem.content, now);
-        reminderIds.push(remId);
+          `INSERT INTO record_students (record_id, student_id, role) VALUES (?, ?, ?)`,
+        ).run(id, studentId, "primary");
+      }
+
+      const reminderIds: string[] = [];
+      if (input.reminders) {
+        for (const rem of input.reminders) {
+          const remId = `rem_${crypto.randomUUID().slice(0, 8)}`;
+          db.prepare(
+            `INSERT INTO reminders (id, student_id, record_id, due_at, content, status, created_at)
+             VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+          ).run(remId, rem.studentId ?? null, id, rem.dueAt, rem.content, now);
+          reminderIds.push(remId);
+        }
+      }
+
+      return reminderIds;
+    });
+
+    if (createdReminderIds === null && voiceSessionId) {
+      const existing = getRecordByVoiceSessionId(voiceSessionId);
+      if (existing) {
+        return { record: existing, createdReminderIds: [], created: false };
       }
     }
 
-    return reminderIds;
-  });
-
-  const record = getRecordById(id)!;
-  return { record, createdReminderIds };
+    const record = getRecordById(id)!;
+    return {
+      record,
+      createdReminderIds: createdReminderIds ?? [],
+      created: true,
+    };
+  } catch (error) {
+    if (voiceSessionId && isUniqueConstraintError(error)) {
+      const existing = getRecordByVoiceSessionId(voiceSessionId);
+      if (existing) {
+        return { record: existing, createdReminderIds: [], created: false };
+      }
+    }
+    throw error;
+  }
 }
 
 export function updateRecord(
@@ -214,7 +359,9 @@ export function deleteRecord(id: string): boolean {
 
   const changes = transaction(() => {
     db.prepare("DELETE FROM record_students WHERE record_id = ?").run(id);
-    db.prepare("UPDATE reminders SET record_id = NULL WHERE record_id = ?").run(id);
+    db.prepare("UPDATE reminders SET record_id = NULL WHERE record_id = ?").run(
+      id,
+    );
     const result = db.prepare("DELETE FROM records WHERE id = ?").run(id);
     return result.changes;
   });

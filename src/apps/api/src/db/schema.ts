@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS records (
   normalized_text TEXT,
   ai_structured_json TEXT,
   confirmed_by_teacher INTEGER NOT NULL DEFAULT 0,
+  voice_session_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

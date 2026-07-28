@@ -28,7 +28,7 @@ function statusLabel(status: QueuedRecording["status"]): string {
 export function UploadQueue({
   onUploaded,
 }: {
-  onUploaded: (transcript: string) => void;
+  onUploaded: (transcript: string, voiceSessionId: string) => void;
 }) {
   const [items, setItems] = useState<QueuedRecording[]>([]);
   const [loading, setLoading] = useState(true);
@@ -60,7 +60,7 @@ export function UploadQueue({
     setBusyId(item.id);
     try {
       const result = await uploadRecording(item);
-      onUploaded(result.transcript);
+      onUploaded(result.transcript, result.voiceSessionId);
     } catch {
       // 失败保留在列表
     } finally {

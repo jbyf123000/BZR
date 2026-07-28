@@ -69,7 +69,7 @@ function nextRequestId(): string {
 }
 
 export function useVoiceStream(options: {
-  onFinal: (transcript: string, simulated: boolean) => void;
+  onFinal: (transcript: string, simulated: boolean, sessionId: string | null) => void;
   onFallbackToUpload: (blob: Blob, mimeType: string, durationMs: number, clientSessionId?: string) => void;
 }): VoiceStreamController {
   const { onFinal, onFallbackToUpload } = options;
@@ -339,7 +339,7 @@ export function useVoiceStream(options: {
           if (finalTimerRef.current) { clearTimeout(finalTimerRef.current); finalTimerRef.current = null; }
           setFinalTranscript(msg.text);
           setState("transcribing_done");
-          onFinalRef.current(msg.text, msg.simulated);
+          onFinalRef.current(msg.text, msg.simulated, sessionIdRef.current ?? msg.sessionId ?? null);
           closeWs();
           stopInFlightRef.current = false;
           break;

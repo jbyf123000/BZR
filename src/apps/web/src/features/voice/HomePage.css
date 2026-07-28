@@ -1,5 +1,17 @@
 .home-page { max-width: 1120px; }
 
+.home-class-bar {
+  margin-bottom: 12px;
+}
+
+.home-class-bar label {
+  display: grid;
+  gap: 6px;
+  max-width: 280px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .home-header {
   display: flex;
   align-items: flex-end;

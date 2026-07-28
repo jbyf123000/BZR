@@ -65,6 +65,7 @@ export interface StudentRecord {
   normalizedText: string | null;
   aiStructuredJson: unknown;
   confirmedByTeacher: boolean;
+  voiceSessionId: string | null;
   createdAt: string;
   updatedAt: string;
 }

@@ -2,10 +2,11 @@ import type { FastifyInstance } from "fastify";
 import { ok, fail } from "../../shared/api-result.js";
 import { requireAuth } from "../auth/middleware.js";
 import {
-  normalizeTranscript,
+  prepareConfirmation,
   queryStudent,
   generateParentMessage,
   generateTalkCard,
+  AiServiceError,
 } from "./service.js";
 
 export async function aiRoutes(app: FastifyInstance) {
@@ -16,18 +17,45 @@ export async function aiRoutes(app: FastifyInstance) {
       const body = (req.body ?? {}) as {
         finalTranscript?: string;
         classId?: string;
+        voiceSessionId?: string;
       };
 
-      if (!body.finalTranscript || !body.classId) {
+      if (!body.classId) {
+        return reply
+          .status(400)
+          .send(fail("VALIDATION_ERROR", "classId 不能为空。"));
+      }
+      if (!body.voiceSessionId && !body.finalTranscript) {
         return reply
           .status(400)
           .send(
-            fail("VALIDATION_ERROR", "finalTranscript 和 classId 不能为空。"),
+            fail(
+              "VALIDATION_ERROR",
+              "voiceSessionId 或 finalTranscript 不能为空。",
+            ),
           );
       }
 
-      const draft = normalizeTranscript(body.finalTranscript, body.classId);
-      return reply.send(ok(draft));
+      try {
+        const draft = await prepareConfirmation({
+          classId: body.classId,
+          finalTranscript: body.finalTranscript,
+          voiceSessionId: body.voiceSessionId,
+        });
+        return reply.send(ok(draft));
+      } catch (error) {
+        if (error instanceof AiServiceError) {
+          const status =
+            error.code === "CLASS_NOT_FOUND" ||
+            error.code === "VOICE_SESSION_NOT_FOUND"
+              ? 404
+              : 400;
+          return reply.status(status).send(fail(error.code, error.message));
+        }
+        return reply
+          .status(400)
+          .send(fail("AI_PREPARE_FAILED", "整理服务暂时不可用。"));
+      }
     },
   );
 

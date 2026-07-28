@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Class, ConfirmationDraft, Student } from "@bzr/shared";
 import type { InputMode } from "../../lib/preferences";
+import { api, ApiClientError } from "../../lib/api";
+import {
+  ConfirmationCard,
+  type ConfirmationCardValues,
+} from "../confirmation/ConfirmationCard";
 import { LiveTranscript } from "./LiveTranscript";
 import { TextInputPanel } from "./TextInputPanel";
 import { UploadQueue } from "./UploadQueue";
@@ -17,6 +23,14 @@ interface Bubble {
   source: InputMode;
 }
 
+interface PendingConfirmation {
+  rawTranscript: string;
+  voiceSessionId: string;
+  draft: ConfirmationDraft | null;
+  prepareError: string | null;
+  preparing: boolean;
+}
+
 export function HomePage({
   defaultInputMode,
   onOpenStudents,
@@ -26,6 +40,13 @@ export function HomePage({
 }) {
   const [inputMode, setInputMode] = useState<InputMode>(defaultInputMode);
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
+  const [classes, setClasses] = useState<Class[]>([]);
+  const [selectedClassId, setSelectedClassId] = useState("");
+  const [students, setStudents] = useState<Student[]>([]);
+  const [classLoadError, setClassLoadError] = useState("");
+  const [pending, setPending] = useState<PendingConfirmation | null>(null);
+  const [saving, setSaving] = useState(false);
+  const prepareSeqRef = useRef(0);
 
   const addBubble = useCallback((text: string, source: InputMode) => {
     setBubbles((previous) => [
@@ -42,25 +63,140 @@ export function HomePage({
     ]);
   }, []);
 
-  // Phase 2 降级路径：保留原 useVoiceRecorder，提供 fallbackSaveAndUpload
+  const beginConfirmation = useCallback(
+    async (rawTranscript: string, voiceSessionId: string, classId: string) => {
+      const seq = ++prepareSeqRef.current;
+      setPending({
+        rawTranscript,
+        voiceSessionId,
+        draft: null,
+        prepareError: null,
+        preparing: true,
+      });
+
+      try {
+        const draft = await api.prepareConfirmation({
+          classId,
+          voiceSessionId,
+          finalTranscript: rawTranscript,
+        });
+        if (prepareSeqRef.current !== seq) return;
+        setPending({
+          rawTranscript,
+          voiceSessionId,
+          draft,
+          prepareError: null,
+          preparing: false,
+        });
+      } catch (error) {
+        if (prepareSeqRef.current !== seq) return;
+        const message =
+          error instanceof ApiClientError
+            ? error.message
+            : "整理失败，请手动填写后保存。";
+        setPending({
+          rawTranscript,
+          voiceSessionId,
+          draft: null,
+          prepareError: message,
+          preparing: false,
+        });
+      }
+    },
+    [],
+  );
+
+  const handleVoiceCompleted = useCallback(
+    (transcript: string, voiceSessionId: string) => {
+      if (!transcript.trim() || !voiceSessionId) return;
+      if (!selectedClassId) {
+        setPending({
+          rawTranscript: transcript,
+          voiceSessionId,
+          draft: null,
+          prepareError:
+            classes.length === 0
+              ? "请先创建班级后再确认写入。"
+              : "请先选择班级后再确认写入。",
+          preparing: false,
+        });
+        return;
+      }
+      void beginConfirmation(transcript, voiceSessionId, selectedClassId);
+    },
+    [beginConfirmation, classes.length, selectedClassId],
+  );
+
   const recorder = useVoiceRecorder({
-    onUploaded: (text) => addBubble(text, "voice"),
+    onUploaded: (text, voiceSessionId) => {
+      handleVoiceCompleted(text, voiceSessionId);
+    },
   });
 
-  // Phase 3 流式优先：final 直接产生气泡；失败时回退到 Phase 2 上传路径
   const stream = useVoiceStream({
-    onFinal: (text) => {
-      addBubble(text, "voice");
+    onFinal: (text, _simulated, sessionId) => {
+      if (!sessionId) return;
+      handleVoiceCompleted(text, sessionId);
     },
     onFallbackToUpload: (blob, mimeType, durationMs, clientSessionId) => {
-      void recorder.fallbackSaveAndUpload(blob, mimeType, durationMs, clientSessionId);
+      void recorder.fallbackSaveAndUpload(
+        blob,
+        mimeType,
+        durationMs,
+        clientSessionId,
+      );
     },
   });
 
-  // 应用启动时静默恢复待上传项（不加气泡）
   useEffect(() => {
-    void retryPendingUploads();
+    let active = true;
+    void (async () => {
+      try {
+        const list = await api.getClasses();
+        if (!active) return;
+        setClasses(list);
+        setClassLoadError("");
+        if (list.length === 1) {
+          setSelectedClassId(list[0]!.id);
+        }
+      } catch (error) {
+        if (!active) return;
+        setClassLoadError(
+          error instanceof Error ? error.message : "班级加载失败。",
+        );
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
+
+  useEffect(() => {
+    if (!selectedClassId) {
+      setStudents([]);
+      return;
+    }
+    let active = true;
+    void (async () => {
+      try {
+        const list = await api.getStudents(selectedClassId);
+        if (!active) return;
+        setStudents(list);
+      } catch {
+        if (!active) return;
+        setStudents([]);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [selectedClassId]);
+
+  useEffect(() => {
+    void retryPendingUploads((transcript, voiceSessionId) => {
+      handleVoiceCompleted(transcript, voiceSessionId);
+    });
+  }, [handleVoiceCompleted]);
 
   const handleModeChange = (mode: InputMode) => {
     if (mode === inputMode) return;
@@ -69,8 +205,59 @@ export function HomePage({
     setInputMode(mode);
   };
 
+  const handleClassChange = (classId: string) => {
+    if (pending && (pending.preparing || saving || pending.draft)) return;
+    setSelectedClassId(classId);
+    if (pending && !pending.preparing && !pending.draft && classId) {
+      void beginConfirmation(
+        pending.rawTranscript,
+        pending.voiceSessionId,
+        classId,
+      );
+    }
+  };
+
+  const classSelectionLocked = Boolean(
+    pending && (pending.preparing || saving || pending.draft),
+  );
+
+  const handleSave = async (values: ConfirmationCardValues) => {
+    if (!pending) return;
+    setSaving(true);
+    try {
+      await api.createRecord({
+        studentIds: [values.studentId],
+        type: values.type,
+        occurredAt: values.occurredAt,
+        title: values.title,
+        summary: values.summary,
+        details: values.details || undefined,
+        involvedPeople: values.involvedPeople,
+        teacherAction: values.teacherAction || undefined,
+        followUp: values.followUp || undefined,
+        source: "voice",
+        rawTranscript: pending.rawTranscript,
+        normalizedText: values.normalizedText,
+        aiStructuredJson: {
+          intent: pending.draft?.intent ?? "clarify",
+          confidence: pending.draft?.confidence ?? 0,
+        },
+        voiceSessionId: pending.voiceSessionId,
+      });
+      addBubble(`已保存：${values.title}`, "voice");
+      setPending(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCancel = () => {
+    if (saving) return;
+    prepareSeqRef.current += 1;
+    setPending(null);
+  };
+
   const { state } = stream;
-  // 流式未启动但降级触发时，recorder 的 transcript 也需要展示
   const displayTranscript =
     stream.partialTranscript ||
     stream.finalTranscript ||
@@ -89,7 +276,11 @@ export function HomePage({
             type="button"
             role="tab"
             aria-selected={inputMode === "voice"}
-            className={inputMode === "voice" ? "input-mode-switch__item input-mode-switch__item--active" : "input-mode-switch__item"}
+            className={
+              inputMode === "voice"
+                ? "input-mode-switch__item input-mode-switch__item--active"
+                : "input-mode-switch__item"
+            }
             onClick={() => handleModeChange("voice")}
           >
             语音
@@ -98,7 +289,11 @@ export function HomePage({
             type="button"
             role="tab"
             aria-selected={inputMode === "text"}
-            className={inputMode === "text" ? "input-mode-switch__item input-mode-switch__item--active" : "input-mode-switch__item"}
+            className={
+              inputMode === "text"
+                ? "input-mode-switch__item input-mode-switch__item--active"
+                : "input-mode-switch__item"
+            }
             onClick={() => handleModeChange("text")}
           >
             文字
@@ -106,7 +301,42 @@ export function HomePage({
         </div>
       </header>
 
-      <section className="capture-workspace" aria-label={inputMode === "voice" ? "语音输入" : "文字输入"}>
+      {classes.length > 1 && (
+        <section className="home-class-bar" aria-label="当前班级">
+          <label>
+            <span>班级</span>
+            <select
+              value={selectedClassId}
+              onChange={(event) => handleClassChange(event.target.value)}
+              disabled={classSelectionLocked}
+            >
+              <option value="">请选择班级</option>
+              {classes.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
+      )}
+
+      {classLoadError && (
+        <div className="page-alert" role="alert">
+          {classLoadError}
+        </div>
+      )}
+
+      {classes.length === 0 && !classLoadError && (
+        <div className="page-alert" role="status">
+          尚未创建班级。可先录音，确认写入前请先建立班级和学生。
+        </div>
+      )}
+
+      <section
+        className="capture-workspace"
+        aria-label={inputMode === "voice" ? "语音输入" : "文字输入"}
+      >
         {inputMode === "voice" ? (
           <div className="voice-capture-panel">
             <div className="voice-status">
@@ -125,19 +355,27 @@ export function HomePage({
               )}
               {state === "permission_denied" && (
                 <p className="voice-error">
-                  {displayTranscript || "无法使用麦克风，请检查浏览器权限后重试。"}
+                  {displayTranscript ||
+                    "无法使用麦克风，请检查浏览器权限后重试。"}
                 </p>
               )}
-              {state === "requesting_permission" && <p>正在请求麦克风权限...</p>}
+              {state === "requesting_permission" && (
+                <p>正在请求麦克风权限...</p>
+              )}
               {state === "idle" && !displayTranscript && (
                 <p>按住按钮开始说话，松开后完成本次记录。</p>
               )}
               {state === "transcribing_done" && (
-                <p className="voice-status__uploading">{displayTranscript}</p>
+                <p className="voice-status__uploading">
+                  {pending?.preparing
+                    ? "正在准备确认..."
+                    : displayTranscript}
+                </p>
               )}
               {state === "pending_retry" && (
                 <p className="voice-error">
-                  {displayTranscript || "识别服务暂不可用，已保留录音，将通过备用通道上传。"}
+                  {displayTranscript ||
+                    "识别服务暂不可用，已保留录音，将通过备用通道上传。"}
                 </p>
               )}
             </div>
@@ -154,7 +392,11 @@ export function HomePage({
         )}
       </section>
 
-      <UploadQueue onUploaded={(text) => addBubble(text, "voice")} />
+      <UploadQueue
+        onUploaded={(text, voiceSessionId) => {
+          handleVoiceCompleted(text, voiceSessionId);
+        }}
+      />
 
       <section className="recent-section" aria-labelledby="recent-title">
         <div className="recent-section__heading">
@@ -162,7 +404,13 @@ export function HomePage({
             <h2 id="recent-title">本次记录</h2>
             <p>这里只展示当前页面中的临时内容。</p>
           </div>
-          <button className="text-button" type="button" onClick={onOpenStudents}>管理学生</button>
+          <button
+            className="text-button"
+            type="button"
+            onClick={onOpenStudents}
+          >
+            管理学生
+          </button>
         </div>
 
         {bubbles.length === 0 ? (
@@ -174,7 +422,9 @@ export function HomePage({
           <div className="bubble-list">
             {bubbles.map((bubble) => (
               <article key={bubble.id} className="bubble">
-                <span className="bubble-source">{bubble.source === "voice" ? "语音" : "文字"}</span>
+                <span className="bubble-source">
+                  {bubble.source === "voice" ? "语音" : "文字"}
+                </span>
                 <p className="bubble-text">{bubble.text}</p>
                 <time className="bubble-time">{bubble.time}</time>
               </article>
@@ -182,6 +432,23 @@ export function HomePage({
           </div>
         )}
       </section>
+
+      {pending && (
+        <ConfirmationCard
+          key={`${pending.voiceSessionId}:${pending.draft ? "ready" : "prep"}:${pending.prepareError ?? ""}`}
+          classes={classes}
+          selectedClassId={selectedClassId}
+          students={students}
+          draft={pending.draft}
+          rawTranscript={pending.rawTranscript}
+          prepareError={pending.prepareError}
+          preparing={pending.preparing}
+          saving={saving}
+          onClassChange={handleClassChange}
+          onSave={handleSave}
+          onCancel={handleCancel}
+        />
+      )}
     </main>
   );
 }

@@ -34,8 +34,26 @@ export function getDb(): DatabaseSync {
   dbInstance.exec("PRAGMA journal_mode = WAL;");
   dbInstance.exec("PRAGMA foreign_keys = ON;");
   dbInstance.exec(SCHEMA_SQL);
+  migrateRecordsVoiceSessionId(dbInstance);
 
   return dbInstance;
+}
+
+function migrateRecordsVoiceSessionId(db: DatabaseSync): void {
+  const columns = db
+    .prepare("PRAGMA table_info(records)")
+    .all() as Array<{ name: string }>;
+  const hasVoiceSessionId = columns.some(
+    (column) => column.name === "voice_session_id",
+  );
+  if (!hasVoiceSessionId) {
+    db.exec("ALTER TABLE records ADD COLUMN voice_session_id TEXT");
+  }
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_records_voice_session_id
+     ON records(voice_session_id)
+     WHERE voice_session_id IS NOT NULL`,
+  );
 }
 
 export function initDb(): DatabaseSync {

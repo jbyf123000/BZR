@@ -1,4 +1,4 @@
-import type { ApiResult, Class, Student, StudentRecord, Reminder, UploadVoiceResponse } from "@bzr/shared";
+import type { ApiResult, Class, Student, StudentRecord, Reminder, UploadVoiceResponse, ConfirmationDraft } from "@bzr/shared";
 
 const BASE_URL = "/api";
 
@@ -152,11 +152,23 @@ export const api = {
       dueAt: string;
       content: string;
     }>;
+    voiceSessionId?: string;
   }) =>
     request<{
       record: StudentRecord;
       createdReminderIds: string[];
+      created?: boolean;
     }>("/records", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  prepareConfirmation: (input: {
+    classId: string;
+    finalTranscript?: string;
+    voiceSessionId?: string;
+  }) =>
+    request<ConfirmationDraft>("/ai/prepare-confirmation", {
       method: "POST",
       body: JSON.stringify(input),
     }),

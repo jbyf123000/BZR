@@ -25,6 +25,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 export interface UploadResult {
   transcript: string;
   simulated: boolean;
+  voiceSessionId: string;
 }
 
 // 上传单个录音：先标记 uploading，成功后移除，失败标记 failed
@@ -41,7 +42,11 @@ export async function uploadRecording(
       durationMs: item.durationMs,
     });
     await removeRecording(item.id);
-    return { transcript: result.transcript, simulated: result.simulated };
+    return {
+      transcript: result.transcript,
+      simulated: result.simulated,
+      voiceSessionId: result.session.id,
+    };
   } catch (error) {
     await updateRecordingStatus(
       item.id,
@@ -54,14 +59,14 @@ export async function uploadRecording(
 
 // 应用启动时恢复待上传项，逐个重试
 export async function retryPendingUploads(
-  onUploaded?: (transcript: string) => void,
+  onUploaded?: (transcript: string, voiceSessionId: string) => void,
 ): Promise<void> {
   const items = await getAllRecordings();
   for (const item of items) {
     if (item.status === "pending" || item.status === "failed") {
       try {
         const result = await uploadRecording(item);
-        onUploaded?.(result.transcript);
+        onUploaded?.(result.transcript, result.voiceSessionId);
       } catch {
         // 失败保留在队列，由 UI 提示重试
       }

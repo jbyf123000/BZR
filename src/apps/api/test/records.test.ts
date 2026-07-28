@@ -1,6 +1,6 @@
 import { describe, test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { resetDbForTesting } from "../src/db/index.js";
+import { getDb, resetDbForTesting } from "../src/db/index.js";
 import { createClass } from "../src/modules/classes/service.js";
 import { createStudent } from "../src/modules/students/service.js";
 import {
@@ -9,7 +9,12 @@ import {
   createRecord,
   updateRecord,
   deleteRecord,
+  RecordServiceError,
 } from "../src/modules/records/service.js";
+import {
+  ensureVoiceSession,
+  updateVoiceSession,
+} from "../src/modules/voice/service.js";
 
 beforeEach(() => {
   resetDbForTesting(":memory:");
@@ -203,5 +208,129 @@ describe("records service", () => {
     assert.equal(listRecords({ studentId: a.id }).length, 1);
     assert.equal(listRecords({ studentId: b.id }).length, 1);
     assert.equal(listRecords().length, 1);
+  });
+
+  test("voice_session_id 迁移可重复执行且新记录可映射", () => {
+    const db = getDb();
+    assert.doesNotThrow(() => {
+      db.exec(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_records_voice_session_id
+         ON records(voice_session_id)
+         WHERE voice_session_id IS NOT NULL`,
+      );
+    });
+    const columns = db
+      .prepare("PRAGMA table_info(records)")
+      .all() as Array<{ name: string }>;
+    assert.ok(columns.some((column) => column.name === "voice_session_id"));
+
+    const { student } = setupStudent();
+    const { record } = createRecord({
+      studentIds: [student.id],
+      type: "正向表现",
+      occurredAt: "2026-07-13T10:00:00.000Z",
+      title: "课堂表现",
+      summary: "主动完成任务",
+      source: "manual",
+    });
+    assert.equal(record.voiceSessionId, null);
+  });
+
+  test("同一 voiceSessionId 重复保存返回同一记录且不覆盖", () => {
+    const { student } = setupStudent();
+    const sessionId = "voice_confirm_001";
+    const transcript = "测试学生甲今天课堂上主动完成了任务";
+    ensureVoiceSession(sessionId);
+    updateVoiceSession(sessionId, {
+      status: "completed",
+      finalTranscript: transcript,
+    });
+
+    const first = createRecord({
+      studentIds: [student.id],
+      type: "正向表现",
+      occurredAt: "2026-07-13T10:00:00.000Z",
+      title: "主动完成任务",
+      summary: "课堂积极",
+      source: "voice",
+      rawTranscript: transcript,
+      normalizedText: transcript,
+      aiStructuredJson: { intent: "create_record", confidence: 0.9 },
+      voiceSessionId: sessionId,
+    });
+    assert.equal(first.created, true);
+    assert.equal(first.record.voiceSessionId, sessionId);
+    assert.equal(first.record.rawTranscript, transcript);
+
+    const second = createRecord({
+      studentIds: [student.id],
+      type: "纪律事件",
+      occurredAt: "2026-07-14T10:00:00.000Z",
+      title: "应被忽略",
+      summary: "不应覆盖",
+      source: "voice",
+      rawTranscript: transcript,
+      normalizedText: "覆盖失败",
+      voiceSessionId: sessionId,
+    });
+    assert.equal(second.created, false);
+    assert.equal(second.record.id, first.record.id);
+    assert.equal(second.record.title, "主动完成任务");
+    assert.equal(listRecords().length, 1);
+  });
+
+  test("voice transcript 不匹配时拒绝写入", () => {
+    const { student } = setupStudent();
+    const sessionId = "voice_confirm_002";
+    ensureVoiceSession(sessionId);
+    updateVoiceSession(sessionId, {
+      status: "completed",
+      finalTranscript: "测试学生甲今天课堂上主动完成了任务",
+    });
+
+    assert.throws(
+      () =>
+        createRecord({
+          studentIds: [student.id],
+          type: "正向表现",
+          occurredAt: "2026-07-13T10:00:00.000Z",
+          title: "主动完成任务",
+          summary: "课堂积极",
+          source: "voice",
+          rawTranscript: "不一致的转写",
+          voiceSessionId: sessionId,
+        }),
+      (error: unknown) =>
+        error instanceof RecordServiceError &&
+        error.code === "VOICE_TRANSCRIPT_MISMATCH",
+    );
+    assert.equal(listRecords().length, 0);
+  });
+
+  test("不存在的学生不能写入语音记录", () => {
+    const sessionId = "voice_confirm_003";
+    const transcript = "测试学生甲今天课堂上主动完成了任务";
+    ensureVoiceSession(sessionId);
+    updateVoiceSession(sessionId, {
+      status: "completed",
+      finalTranscript: transcript,
+    });
+
+    assert.throws(
+      () =>
+        createRecord({
+          studentIds: ["stu_missing"],
+          type: "正向表现",
+          occurredAt: "2026-07-13T10:00:00.000Z",
+          title: "主动完成任务",
+          summary: "课堂积极",
+          source: "voice",
+          rawTranscript: transcript,
+          voiceSessionId: sessionId,
+        }),
+      (error: unknown) =>
+        error instanceof RecordServiceError && error.code === "VALIDATION_ERROR",
+    );
+    assert.equal(listRecords().length, 0);
   });
 });
