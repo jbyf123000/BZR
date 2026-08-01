@@ -77,6 +77,39 @@ function isUniqueConstraintError(error: unknown): boolean {
   );
 }
 
+function parseVoiceAiStructuredJson(value: unknown): {
+  intent: "create_record" | "clarify";
+  confidence: number;
+} {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    Object.keys(value).length !== 2 ||
+    !Object.prototype.hasOwnProperty.call(value, "intent") ||
+    !Object.prototype.hasOwnProperty.call(value, "confidence")
+  ) {
+    throw new RecordServiceError(
+      "VALIDATION_ERROR",
+      "语音记录的 AI 元数据无效。",
+    );
+  }
+
+  const metadata = value as { intent?: unknown; confidence?: unknown };
+  if (
+    (metadata.intent !== "create_record" && metadata.intent !== "clarify") ||
+    typeof metadata.confidence !== "number" ||
+    !Number.isFinite(metadata.confidence)
+  ) {
+    throw new RecordServiceError(
+      "VALIDATION_ERROR",
+      "语音记录的 AI 元数据无效。",
+    );
+  }
+
+  return { intent: metadata.intent, confidence: metadata.confidence };
+}
+
 export function listRecords(filter?: {
   studentId?: string;
   type?: string;
@@ -217,6 +250,14 @@ export function createRecord(input: {
     if (existing) {
       return { record: existing, createdReminderIds: [], created: false };
     }
+
+    if (input.reminders && input.reminders.length > 0) {
+      throw new RecordServiceError(
+        "VALIDATION_ERROR",
+        "语音记录不能创建提醒。",
+      );
+    }
+    input.aiStructuredJson = parseVoiceAiStructuredJson(input.aiStructuredJson);
   }
 
   const db = getDb();

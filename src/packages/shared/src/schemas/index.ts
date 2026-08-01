@@ -161,13 +161,6 @@ function parseFiniteNumber(value: unknown, label: string): number {
   return value;
 }
 
-function parseOptionalBoolean(value: unknown, label: string): boolean | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "boolean") {
-    throw new SchemaValidationError(`${label} 必须是布尔值。`);
-  }
-  return value;
-}
 
 function parseIsoDateOrNull(value: unknown, label: string): string | null {
   if (value === null) return null;
@@ -255,13 +248,14 @@ export function parseModelConfirmationOutput(
     throw new SchemaValidationError("recordDraft 不能缺失。");
   }
 
-  const needsClarification =
-    parseOptionalBoolean(value.needsClarification, "needsClarification") ??
-    value.intent === "clarify";
-  const clarifyingQuestion =
-    value.clarifyingQuestion === undefined
-      ? null
-      : parseNullableString(value.clarifyingQuestion, "clarifyingQuestion");
+  if (typeof value.needsClarification !== "boolean") {
+    throw new SchemaValidationError("needsClarification 必须是布尔值。");
+  }
+  const needsClarification = value.needsClarification;
+  const clarifyingQuestion = parseNullableString(
+    value.clarifyingQuestion,
+    "clarifyingQuestion",
+  );
 
   if (value.intent === "create_record" && !recordDraft) {
     throw new SchemaValidationError("create_record 必须包含 recordDraft。");
@@ -305,6 +299,9 @@ export function parseConfirmationDraft(value: unknown): ConfirmationDraft {
   }
   if (!Array.isArray(value.reminderDrafts)) {
     throw new SchemaValidationError("reminderDrafts 必须是数组。");
+  }
+  if (value.reminderDrafts.length !== 0) {
+    throw new SchemaValidationError("reminderDrafts 本轮必须为空数组。");
   }
 
   const recordDraft =

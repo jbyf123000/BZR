@@ -266,6 +266,50 @@ describe("AI confirmation routes integration", () => {
     assert.equal(listRecords().length, 1);
   });
 
+  test("production records route 拒绝语音恶意元数据和 reminders 且零写入", async () => {
+    const { studentA, sessionId } = setupFixture();
+    assert.ok(studentA);
+    const base = {
+      studentIds: [studentA.id],
+      type: "正向表现",
+      occurredAt: "2026-07-13T10:00:00.000Z",
+      title: "应拒绝",
+      summary: "不应写入",
+      source: "voice",
+      rawTranscript: FIXED_TRANSCRIPT,
+      normalizedText: FIXED_TRANSCRIPT,
+      voiceSessionId: sessionId,
+    };
+
+    const extraMetadata = await inject("POST", "/api/records", {
+      ...base,
+      aiStructuredJson: {
+        intent: "create_record",
+        confidence: 0.9,
+        prompt: "恶意额外字段",
+      },
+    });
+    assert.equal(extraMetadata.statusCode, 400);
+    assert.equal(
+      (extraMetadata.json() as { error: { code: string } }).error.code,
+      "VALIDATION_ERROR",
+    );
+
+    const reminder = await inject("POST", "/api/records", {
+      ...base,
+      aiStructuredJson: { intent: "create_record", confidence: 0.9 },
+      reminders: [
+        { dueAt: "2026-07-14T10:00:00.000Z", content: "不应创建" },
+      ],
+    });
+    assert.equal(reminder.statusCode, 400);
+    assert.equal(listRecords().length, 0);
+    const reminderCount = getDb()
+      .prepare("SELECT COUNT(*) AS count FROM reminders")
+      .get() as { count: number };
+    assert.equal(reminderCount.count, 0);
+  });
+
   test("会话不存在/未完成/转写不一致/学生不存在返回安全错误", async () => {
     const { cls, studentA } = setupFixture();
     assert.ok(studentA);

@@ -29,6 +29,7 @@ interface PendingConfirmation {
   draft: ConfirmationDraft | null;
   prepareError: string | null;
   preparing: boolean;
+  awaitingClassSelection: boolean;
 }
 
 export function HomePage({
@@ -44,9 +45,14 @@ export function HomePage({
   const [selectedClassId, setSelectedClassId] = useState("");
   const [students, setStudents] = useState<Student[]>([]);
   const [classLoadError, setClassLoadError] = useState("");
-  const [pending, setPending] = useState<PendingConfirmation | null>(null);
+  const [classesLoaded, setClassesLoaded] = useState(false);
+  const [pendingConfirmations, setPendingConfirmations] = useState<
+    PendingConfirmation[]
+  >([]);
   const [saving, setSaving] = useState(false);
-  const prepareSeqRef = useRef(0);
+  const [uploadQueueVersion, setUploadQueueVersion] = useState(0);
+  const preparationInFlightRef = useRef(new Set<string>());
+  const knownVoiceSessionIdsRef = useRef(new Set<string>());
 
   const addBubble = useCallback((text: string, source: InputMode) => {
     setBubbles((previous) => [
@@ -63,69 +69,35 @@ export function HomePage({
     ]);
   }, []);
 
-  const beginConfirmation = useCallback(
-    async (rawTranscript: string, voiceSessionId: string, classId: string) => {
-      const seq = ++prepareSeqRef.current;
-      setPending({
-        rawTranscript,
-        voiceSessionId,
-        draft: null,
-        prepareError: null,
-        preparing: true,
-      });
-
-      try {
-        const draft = await api.prepareConfirmation({
-          classId,
-          voiceSessionId,
-          finalTranscript: rawTranscript,
-        });
-        if (prepareSeqRef.current !== seq) return;
-        setPending({
-          rawTranscript,
-          voiceSessionId,
-          draft,
-          prepareError: null,
-          preparing: false,
-        });
-      } catch (error) {
-        if (prepareSeqRef.current !== seq) return;
-        const message =
-          error instanceof ApiClientError
-            ? error.message
-            : "整理失败，请手动填写后保存。";
-        setPending({
-          rawTranscript,
-          voiceSessionId,
-          draft: null,
-          prepareError: message,
-          preparing: false,
-        });
-      }
-    },
-    [],
-  );
+  const pending = pendingConfirmations[0] ?? null;
 
   const handleVoiceCompleted = useCallback(
-    (transcript: string, voiceSessionId: string) => {
-      if (!transcript.trim() || !voiceSessionId) return;
-      if (!selectedClassId) {
-        setPending({
-          rawTranscript: transcript,
-          voiceSessionId,
-          draft: null,
-          prepareError:
-            classes.length === 0
-              ? "请先创建班级后再确认写入。"
-              : "请先选择班级后再确认写入。",
-          preparing: false,
-        });
+    (rawTranscript: string, voiceSessionId: string) => {
+      if (
+        !rawTranscript.trim() ||
+        !voiceSessionId ||
+        knownVoiceSessionIdsRef.current.has(voiceSessionId)
+      ) {
         return;
       }
-      void beginConfirmation(transcript, voiceSessionId, selectedClassId);
+      knownVoiceSessionIdsRef.current.add(voiceSessionId);
+      setPendingConfirmations((current) => [
+        ...current,
+        {
+          rawTranscript,
+          voiceSessionId,
+          draft: null,
+          prepareError: null,
+          preparing: false,
+          awaitingClassSelection: !classesLoaded || !selectedClassId,
+        },
+      ]);
     },
-    [beginConfirmation, classes.length, selectedClassId],
+    [classesLoaded, selectedClassId],
   );
+
+  const handleVoiceCompletedRef = useRef(handleVoiceCompleted);
+  handleVoiceCompletedRef.current = handleVoiceCompleted;
 
   const recorder = useVoiceRecorder({
     onUploaded: (text, voiceSessionId) => {
@@ -164,6 +136,8 @@ export function HomePage({
         setClassLoadError(
           error instanceof Error ? error.message : "班级加载失败。",
         );
+      } finally {
+        if (active) setClassesLoaded(true);
       }
     })();
     return () => {
@@ -193,10 +167,108 @@ export function HomePage({
   }, [selectedClassId]);
 
   useEffect(() => {
+    let active = true;
     void retryPendingUploads((transcript, voiceSessionId) => {
-      handleVoiceCompleted(transcript, voiceSessionId);
+      if (!active) return;
+      handleVoiceCompletedRef.current(transcript, voiceSessionId);
+      setUploadQueueVersion((version) => version + 1);
     });
-  }, [handleVoiceCompleted]);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!classesLoaded || !pending || !pending.awaitingClassSelection) return;
+    if (!selectedClassId) {
+      const prepareError =
+        classes.length === 0
+          ? "请先创建班级后再确认写入。"
+          : "请先选择班级后再确认写入。";
+      setPendingConfirmations((current) => {
+        const first = current[0];
+        if (
+          !first ||
+          first.voiceSessionId !== pending.voiceSessionId ||
+          first.prepareError === prepareError
+        ) {
+          return current;
+        }
+        return [{ ...first, prepareError }, ...current.slice(1)];
+      });
+      return;
+    }
+    setPendingConfirmations((current) => {
+      const first = current[0];
+      if (
+        !first ||
+        first.voiceSessionId !== pending.voiceSessionId ||
+        !first.awaitingClassSelection
+      ) {
+        return current;
+      }
+      return [
+        { ...first, awaitingClassSelection: false, prepareError: null },
+        ...current.slice(1),
+      ];
+    });
+  }, [classes.length, classesLoaded, pending, selectedClassId]);
+
+  useEffect(() => {
+    if (
+      !classesLoaded ||
+      !selectedClassId ||
+      !pending ||
+      pending.awaitingClassSelection ||
+      pending.preparing ||
+      pending.draft ||
+      pending.prepareError ||
+      preparationInFlightRef.current.has(pending.voiceSessionId)
+    ) {
+      return;
+    }
+
+    const { rawTranscript, voiceSessionId } = pending;
+    preparationInFlightRef.current.add(voiceSessionId);
+    setPendingConfirmations((current) => {
+      const first = current[0];
+      if (!first || first.voiceSessionId !== voiceSessionId || first.preparing) {
+        return current;
+      }
+      return [{ ...first, preparing: true }, ...current.slice(1)];
+    });
+
+    void (async () => {
+      try {
+        const draft = await api.prepareConfirmation({
+          classId: selectedClassId,
+          voiceSessionId,
+          finalTranscript: rawTranscript,
+        });
+        setPendingConfirmations((current) =>
+          current.map((item) =>
+            item.voiceSessionId === voiceSessionId
+              ? { ...item, draft, prepareError: null, preparing: false }
+              : item,
+          ),
+        );
+      } catch (error) {
+        const prepareError =
+          error instanceof ApiClientError
+            ? error.message
+            : "整理失败，请手动填写后保存。";
+        setPendingConfirmations((current) =>
+          current.map((item) =>
+            item.voiceSessionId === voiceSessionId
+              ? { ...item, prepareError, preparing: false }
+              : item,
+          ),
+        );
+      } finally {
+        preparationInFlightRef.current.delete(voiceSessionId);
+      }
+    })();
+  }, [classesLoaded, pending, selectedClassId]);
 
   const handleModeChange = (mode: InputMode) => {
     if (mode === inputMode) return;
@@ -206,23 +278,29 @@ export function HomePage({
   };
 
   const handleClassChange = (classId: string) => {
-    if (pending && (pending.preparing || saving || pending.draft)) return;
-    setSelectedClassId(classId);
-    if (pending && !pending.preparing && !pending.draft && classId) {
-      void beginConfirmation(
-        pending.rawTranscript,
-        pending.voiceSessionId,
-        classId,
-      );
+    if (
+      pending &&
+      (pending.preparing ||
+        saving ||
+        pending.draft ||
+        (selectedClassId !== "" && pending.prepareError !== null))
+    ) {
+      return;
     }
+    setSelectedClassId(classId);
   };
 
   const classSelectionLocked = Boolean(
-    pending && (pending.preparing || saving || pending.draft),
+    pending &&
+      (pending.preparing ||
+        saving ||
+        pending.draft ||
+        (selectedClassId !== "" && pending.prepareError !== null)),
   );
 
   const handleSave = async (values: ConfirmationCardValues) => {
     if (!pending) return;
+    const savingConfirmation = pending;
     setSaving(true);
     try {
       await api.createRecord({
@@ -236,25 +314,30 @@ export function HomePage({
         teacherAction: values.teacherAction || undefined,
         followUp: values.followUp || undefined,
         source: "voice",
-        rawTranscript: pending.rawTranscript,
+        rawTranscript: savingConfirmation.rawTranscript,
         normalizedText: values.normalizedText,
         aiStructuredJson: {
-          intent: pending.draft?.intent ?? "clarify",
-          confidence: pending.draft?.confidence ?? 0,
+          intent: savingConfirmation.draft?.intent ?? "clarify",
+          confidence: savingConfirmation.draft?.confidence ?? 0,
         },
-        voiceSessionId: pending.voiceSessionId,
+        voiceSessionId: savingConfirmation.voiceSessionId,
       });
       addBubble(`已保存：${values.title}`, "voice");
-      setPending(null);
+      setPendingConfirmations((current) =>
+        current.filter(
+          (item) => item.voiceSessionId !== savingConfirmation.voiceSessionId,
+        ),
+      );
     } finally {
       setSaving(false);
     }
   };
 
   const handleCancel = () => {
-    if (saving) return;
-    prepareSeqRef.current += 1;
-    setPending(null);
+    if (!pending || saving) return;
+    setPendingConfirmations((current) =>
+      current.filter((item) => item.voiceSessionId !== pending.voiceSessionId),
+    );
   };
 
   const { state } = stream;
@@ -393,8 +476,10 @@ export function HomePage({
       </section>
 
       <UploadQueue
+        refreshKey={uploadQueueVersion}
         onUploaded={(text, voiceSessionId) => {
           handleVoiceCompleted(text, voiceSessionId);
+          setUploadQueueVersion((version) => version + 1);
         }}
       />
 

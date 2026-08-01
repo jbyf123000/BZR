@@ -1,5 +1,9 @@
 import { describe, test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { getDb, resetDbForTesting } from "../src/db/index.js";
 import { createClass } from "../src/modules/classes/service.js";
 import { createStudent } from "../src/modules/students/service.js";
@@ -210,30 +214,102 @@ describe("records service", () => {
     assert.equal(listRecords().length, 1);
   });
 
-  test("voice_session_id 迁移可重复执行且新记录可映射", () => {
-    const db = getDb();
-    assert.doesNotThrow(() => {
-      db.exec(
-        `CREATE UNIQUE INDEX IF NOT EXISTS idx_records_voice_session_id
-         ON records(voice_session_id)
-         WHERE voice_session_id IS NOT NULL`,
-      );
-    });
-    const columns = db
-      .prepare("PRAGMA table_info(records)")
-      .all() as Array<{ name: string }>;
-    assert.ok(columns.some((column) => column.name === "voice_session_id"));
+  test("旧 records 表通过生产初始化路径兼容迁移且可重入", () => {
+    const originalDatabaseUrl = process.env.DATABASE_URL;
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "bzr-records-"));
+    const dbPath = path.join(tempDir, "legacy.db");
+    let legacyDb: DatabaseSync | null = null;
 
-    const { student } = setupStudent();
-    const { record } = createRecord({
-      studentIds: [student.id],
-      type: "正向表现",
-      occurredAt: "2026-07-13T10:00:00.000Z",
-      title: "课堂表现",
-      summary: "主动完成任务",
-      source: "manual",
-    });
-    assert.equal(record.voiceSessionId, null);
+    try {
+      legacyDb = new DatabaseSync(dbPath);
+      legacyDb.exec(`
+        CREATE TABLE records (
+          id TEXT PRIMARY KEY,
+          type TEXT NOT NULL,
+          occurred_at TEXT NOT NULL,
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          details TEXT,
+          involved_people_json TEXT NOT NULL DEFAULT '[]',
+          teacher_action TEXT,
+          follow_up TEXT,
+          source TEXT NOT NULL,
+          raw_transcript TEXT,
+          normalized_text TEXT,
+          ai_structured_json TEXT,
+          confirmed_by_teacher INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+      legacyDb
+        .prepare(
+          `INSERT INTO records (
+            id, type, occurred_at, title, summary, source, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          "rec_legacy",
+          "课堂状态",
+          "2026-07-13T10:00:00.000Z",
+          "旧记录",
+          "旧摘要",
+          "manual",
+          "2026-07-13T10:00:00.000Z",
+          "2026-07-13T10:00:00.000Z",
+        );
+      legacyDb.close();
+      legacyDb = null;
+
+      resetDbForTesting(`file:${dbPath}`);
+      const migrated = getDb();
+      const columns = migrated
+        .prepare("PRAGMA table_info(records)")
+        .all() as Array<{ name: string }>;
+      assert.ok(columns.some((column) => column.name === "voice_session_id"));
+      const legacyRecord = migrated
+        .prepare(
+          "SELECT id, title, summary, voice_session_id FROM records WHERE id = ?",
+        )
+        .get("rec_legacy") as
+        | {
+            id: string;
+            title: string;
+            summary: string;
+            voice_session_id: string | null;
+          }
+        | undefined;
+      assert.ok(legacyRecord);
+      assert.equal(legacyRecord.id, "rec_legacy");
+      assert.equal(legacyRecord.title, "旧记录");
+      assert.equal(legacyRecord.summary, "旧摘要");
+      assert.equal(legacyRecord.voice_session_id, null);
+      const index = migrated
+        .prepare(
+          "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+        )
+        .get("idx_records_voice_session_id") as { sql: string } | undefined;
+      assert.match(index?.sql ?? "", /WHERE voice_session_id IS NOT NULL/);
+
+      resetDbForTesting(`file:${dbPath}`);
+      assert.doesNotThrow(() => getDb());
+      assert.equal(
+        getDb()
+          .prepare("SELECT voice_session_id FROM records WHERE id = ?")
+          .get("rec_legacy")
+          ?.voice_session_id,
+        null,
+      );
+    } finally {
+      legacyDb?.close();
+      resetDbForTesting();
+      if (originalDatabaseUrl === undefined) {
+        delete process.env.DATABASE_URL;
+      } else {
+        process.env.DATABASE_URL = originalDatabaseUrl;
+      }
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   test("同一 voiceSessionId 重复保存返回同一记录且不覆盖", () => {
@@ -277,6 +353,77 @@ describe("records service", () => {
     assert.equal(second.record.id, first.record.id);
     assert.equal(second.record.title, "主动完成任务");
     assert.equal(listRecords().length, 1);
+  });
+
+  test("语音记录在 service 层拒绝未校验元数据和 reminders 且零写入", () => {
+    const { student } = setupStudent();
+    const transcript = "测试学生甲今天课堂上主动完成了任务";
+
+    for (const [sessionId, aiStructuredJson, reminders] of [
+      [
+        "voice_metadata_extra",
+        { intent: "create_record", confidence: 0.9, prompt: "恶意字段" },
+        undefined,
+      ],
+      [
+        "voice_metadata_intent",
+        { intent: "unknown", confidence: 0.9 },
+        undefined,
+      ],
+      [
+        "voice_metadata_confidence",
+        { intent: "clarify", confidence: Number.POSITIVE_INFINITY },
+        undefined,
+      ],
+      [
+        "voice_reminder_forbidden",
+        { intent: "create_record", confidence: 0.9 },
+        [{ dueAt: "2026-07-14T10:00:00.000Z", content: "不应创建" }],
+      ],
+    ] as const) {
+      ensureVoiceSession(sessionId);
+      updateVoiceSession(sessionId, {
+        status: "completed",
+        finalTranscript: transcript,
+      });
+      assert.throws(
+        () =>
+          createRecord({
+            studentIds: [student.id],
+            type: "正向表现",
+            occurredAt: "2026-07-13T10:00:00.000Z",
+            title: "应拒绝",
+            summary: "不应写入",
+            source: "voice",
+            rawTranscript: transcript,
+            normalizedText: transcript,
+            aiStructuredJson,
+            reminders,
+            voiceSessionId: sessionId,
+          }),
+        (error: unknown) =>
+          error instanceof RecordServiceError && error.code === "VALIDATION_ERROR",
+      );
+    }
+
+    assert.equal(listRecords().length, 0);
+    assert.equal(
+      (getDb().prepare("SELECT COUNT(*) AS count FROM reminders").get() as {
+        count: number;
+      }).count,
+      0,
+    );
+
+    const manual = createRecord({
+      studentIds: [student.id],
+      type: "跟进提醒",
+      occurredAt: "2026-07-13T10:00:00.000Z",
+      title: "手动提醒",
+      summary: "保留既有行为",
+      source: "manual",
+      reminders: [{ dueAt: "2026-07-14T10:00:00.000Z", content: "手动创建" }],
+    });
+    assert.equal(manual.createdReminderIds.length, 1);
   });
 
   test("voice transcript 不匹配时拒绝写入", () => {
@@ -327,6 +474,7 @@ describe("records service", () => {
           source: "voice",
           rawTranscript: transcript,
           voiceSessionId: sessionId,
+          aiStructuredJson: { intent: "create_record", confidence: 0.9 },
         }),
       (error: unknown) =>
         error instanceof RecordServiceError && error.code === "VALIDATION_ERROR",

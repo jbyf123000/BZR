@@ -1,5 +1,5 @@
 // 待上传队列：展示 IndexedDB 中的 pending/failed 项，支持重试和删除
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getAllRecordings,
   removeRecording,
@@ -27,16 +27,20 @@ function statusLabel(status: QueuedRecording["status"]): string {
 
 export function UploadQueue({
   onUploaded,
+  refreshKey,
 }: {
   onUploaded: (transcript: string, voiceSessionId: string) => void;
+  refreshKey: number;
 }) {
   const [items, setItems] = useState<QueuedRecording[]>([]);
+  const reloadSequenceRef = useRef(0);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
-
   const reload = useCallback(async () => {
+    const sequence = ++reloadSequenceRef.current;
     try {
       const all = await getAllRecordings();
+      if (sequence !== reloadSequenceRef.current) return;
       setItems(
         all.filter(
           (item) =>
@@ -48,13 +52,13 @@ export function UploadQueue({
     } catch {
       // IndexedDB 不可用
     } finally {
-      setLoading(false);
+      if (sequence === reloadSequenceRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void reload();
-  }, [reload]);
+  }, [refreshKey, reload]);
 
   const handleRetry = async (item: QueuedRecording) => {
     setBusyId(item.id);

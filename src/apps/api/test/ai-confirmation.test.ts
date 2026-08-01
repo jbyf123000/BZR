@@ -15,6 +15,7 @@ import type { TextModelAdapter } from "../src/adapters/text-model/index.js";
 import { MockTextModelAdapter } from "../src/adapters/text-model/index.js";
 import { listRecords } from "../src/modules/records/service.js";
 import {
+  parseConfirmationDraft,
   parseModelConfirmationOutput,
   SchemaValidationError,
 } from "@bzr/shared";
@@ -188,6 +189,92 @@ describe("AI confirmation service", () => {
           needsClarification: false,
           clarifyingQuestion: null,
           unexpected: true,
+        }),
+      (error: unknown) => error instanceof SchemaValidationError,
+    );
+  });
+
+  test("运行时解析拒绝缺失字段、错误 nullability 和 reminder 草稿", () => {
+    const modelOutput = {
+      intent: "create_record",
+      confidence: 0.8,
+      normalizedText: FIXED_TRANSCRIPT,
+      recordDraft: {
+        type: "正向表现",
+        occurredAt: null,
+        occurredAtText: null,
+        title: "标题",
+        summary: "摘要",
+        details: null,
+        teacherAction: null,
+        followUp: null,
+      },
+      needsClarification: false,
+      clarifyingQuestion: null,
+    };
+    assert.throws(
+      () => {
+        const { needsClarification: _needsClarification, ...missing } = modelOutput;
+        parseModelConfirmationOutput(missing);
+      },
+      (error: unknown) => error instanceof SchemaValidationError,
+    );
+    assert.throws(
+      () => {
+        const { clarifyingQuestion: _clarifyingQuestion, ...missing } = modelOutput;
+        parseModelConfirmationOutput(missing);
+      },
+      (error: unknown) => error instanceof SchemaValidationError,
+    );
+    assert.throws(
+      () =>
+        parseModelConfirmationOutput({
+          ...modelOutput,
+          needsClarification: null,
+          clarifyingQuestion: false,
+        }),
+      (error: unknown) => error instanceof SchemaValidationError,
+    );
+
+    const confirmationDraft = {
+      intent: "clarify",
+      confidence: 0.5,
+      normalizedText: FIXED_TRANSCRIPT,
+      studentCandidates: [],
+      recordDraft: null,
+      reminderDrafts: [],
+      needsClarification: true,
+      clarifyingQuestion: null,
+    };
+    assert.throws(
+      () => {
+        const { needsClarification: _needsClarification, ...missing } =
+          confirmationDraft;
+        parseConfirmationDraft(missing);
+      },
+      (error: unknown) => error instanceof SchemaValidationError,
+    );
+    assert.throws(
+      () =>
+        parseConfirmationDraft({
+          ...confirmationDraft,
+          clarifyingQuestion: undefined,
+        }),
+      (error: unknown) => error instanceof SchemaValidationError,
+    );
+    assert.throws(
+      () =>
+        parseConfirmationDraft({
+          ...confirmationDraft,
+          reminderDrafts: [{ dueAt: null, dueAtText: null, content: "不允许" }],
+        }),
+      (error: unknown) => error instanceof SchemaValidationError,
+    );
+    assert.throws(
+      () =>
+        parseConfirmationDraft({
+          ...confirmationDraft,
+          reminderDrafts: [null],
         }),
       (error: unknown) => error instanceof SchemaValidationError,
     );
