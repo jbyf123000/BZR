@@ -38,6 +38,7 @@ const env = {
   VOLCANO_ASR_ACCESS_KEY: process.env.VOLCANO_ASR_ACCESS_KEY ?? "",
   VOLCANO_ASR_SECRET_KEY: process.env.VOLCANO_ASR_SECRET_KEY ?? "",
   VOLCANO_ASR_WS_URL: process.env.VOLCANO_ASR_WS_URL ?? "",
+  VOLCANO_ASR_RESOURCE_ID: process.env.VOLCANO_ASR_RESOURCE_ID ?? "",
 
   TEXT_MODEL_PROVIDER: process.env.TEXT_MODEL_PROVIDER ?? "doubao",
   TEXT_MODEL_API_KEY: process.env.TEXT_MODEL_API_KEY ?? "",

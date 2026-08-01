@@ -2,6 +2,9 @@
 // 测试目标：buildFrame / buildFullClientRequest / buildAudioOnlyRequest / parseFrame / mapVolcanoErrorCode
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { WebSocketServer } from "ws";
+import config from "../src/config/index.js";
+import type { AsrStream } from "../src/adapters/volcano-asr/index.js";
 import {
   buildFrame,
   buildFullClientRequest,
@@ -20,8 +23,12 @@ import {
   SERIALIZATION_NONE,
   COMPRESSION_NONE,
   AsrConnectionError,
+  buildVolcanoHeaders,
+  buildVolcanoRequestPayload,
   createAsrAdapter,
   MockAsrAdapter,
+  shouldEmitFinalResponse,
+  VolcanoAsrAdapter,
 } from "../src/adapters/volcano-asr/index.js";
 
 describe("火山协议帧封装", () => {
@@ -100,6 +107,217 @@ describe("火山协议帧封装", () => {
     assert.equal(frame[1] & 0x0f, FLAG_NO_SEQUENCE);
     assert.equal(frame.readUInt32BE(4), 2);
     assert.deepEqual(frame.subarray(8), audio);
+  });
+});
+
+describe("火山连接请求合同", () => {
+  test("优化双向流式请求启用 nonstream 以提供 definite", () => {
+    const payload = buildVolcanoRequestPayload();
+
+    assert.equal(payload.request.enable_nonstream, true);
+    assert.equal(payload.request.result_type, "full");
+    assert.equal(payload.audio.format, "pcm");
+  });
+
+  test("新版控制台使用 X-Api-Key，且不发送旧版凭据头", () => {
+    const headers = buildVolcanoHeaders({
+      appId: "app-id",
+      accessKey: "",
+      resourceId: "resource-id",
+      requestId: "request-id",
+    });
+
+    assert.deepEqual(headers, {
+      "X-Api-Resource-Id": "resource-id",
+      "X-Api-Request-Id": "request-id",
+      "X-Api-Sequence": "-1",
+      "X-Api-Key": "app-id",
+    });
+    assert.equal("Authorization" in headers, false);
+  });
+
+  test("旧版控制台使用 App Key 和 Access Key 头", () => {
+    const headers = buildVolcanoHeaders({
+      appId: "app-id",
+      accessKey: "access-token",
+      resourceId: "resource-id",
+      requestId: "request-id",
+    });
+
+    assert.deepEqual(headers, {
+      "X-Api-Resource-Id": "resource-id",
+      "X-Api-Request-Id": "request-id",
+      "X-Api-Sequence": "-1",
+      "X-Api-App-Key": "app-id",
+      "X-Api-Access-Key": "access-token",
+    });
+    assert.equal("Authorization" in headers, false);
+  });
+
+  test("final 只在 stop 后收到 definite 的非空结果时触发", () => {
+    const definite = [{ definite: true }];
+
+    assert.equal(shouldEmitFinalResponse(true, "已完成", definite), true);
+    assert.equal(shouldEmitFinalResponse(false, "已完成", definite), false);
+    assert.equal(shouldEmitFinalResponse(true, "", definite), false);
+    assert.equal(shouldEmitFinalResponse(true, "已完成", [{ definite: false }]), false);
+  });
+});
+
+describe("VolcanoAsrAdapter 本地生产链路", () => {
+  test("经真实 WebSocket 握手、首帧、音频、停止和最终响应触发一次 final", async () => {
+    const originalConfig = {
+      appId: config.VOLCANO_ASR_APP_ID,
+      accessKey: config.VOLCANO_ASR_ACCESS_KEY,
+      wsUrl: config.VOLCANO_ASR_WS_URL,
+      resourceId: config.VOLCANO_ASR_RESOURCE_ID,
+    };
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    const listening = Promise.withResolvers<void>();
+    wss.once("listening", listening.resolve);
+    wss.once("error", listening.reject);
+    await listening.promise;
+    const address = wss.address();
+    assert.ok(address && typeof address !== "string");
+    let stream: AsrStream | undefined;
+    let clientClosed: Promise<void> | undefined;
+    let finalCallbackCount = 0;
+    let fullRequestSeen = false;
+    let audioSeen = false;
+    let stopSeen = false;
+    let finalResponseSent = false;
+    const observed = Promise.withResolvers<void>();
+    // 本机 WebSocket 集成链路没有可替换的计时器；deadline 防止回归时永久等待事件。
+    const deadline = Promise.withResolvers<never>();
+    const deadlineTimer = setTimeout(() => {
+      deadline.reject(new Error("本地 Volcano adapter 链路在 2000ms 内未完成"));
+    }, 2000);
+
+    config.VOLCANO_ASR_APP_ID = "local-app-id";
+    config.VOLCANO_ASR_ACCESS_KEY = "local-access-token";
+    config.VOLCANO_ASR_WS_URL = `ws://127.0.0.1:${address.port}`;
+    config.VOLCANO_ASR_RESOURCE_ID = "local-resource-id";
+
+    wss.on("connection", (socket, request) => {
+      const closed = Promise.withResolvers<void>();
+      socket.once("close", closed.resolve);
+      clientClosed = closed.promise;
+      try {
+        assert.equal(request.headers["x-api-app-key"], "local-app-id");
+        assert.equal(request.headers["x-api-access-key"], "local-access-token");
+        assert.equal(request.headers.authorization, undefined);
+      } catch (error) {
+        observed.reject(error as Error);
+      }
+
+      socket.on("message", (data) => {
+        try {
+          const frame = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+          const messageType = frame[1] >> 4;
+          const flags = frame[1] & 0x0f;
+
+          if (messageType === MSG_TYPE_FULL_CLIENT_REQUEST) {
+            const payloadSize = frame.readUInt32BE(4);
+            assert.equal(frame.length, 8 + payloadSize);
+            const payload = JSON.parse(frame.subarray(8).toString("utf-8")) as {
+              audio: { format: string; rate: number; bits: number; channel: number };
+              request: { enable_nonstream: boolean };
+            };
+            assert.equal(payload.request.enable_nonstream, true);
+            assert.deepEqual(payload.audio, {
+              format: "pcm",
+              rate: 16000,
+              bits: 16,
+              channel: 1,
+              codec: "raw",
+            });
+            fullRequestSeen = true;
+            return;
+          }
+
+          assert.equal(messageType, MSG_TYPE_AUDIO_ONLY_REQUEST);
+          if (flags === FLAG_POSITIVE_SEQUENCE) {
+            assert.equal(frame.readUInt32BE(8), 4);
+            audioSeen = true;
+            return;
+          }
+
+          assert.equal(flags, FLAG_NEGATIVE_SEQUENCE);
+          assert.equal(frame.readInt32BE(4), -2);
+          assert.equal(frame.readUInt32BE(8), 0);
+          assert.equal(fullRequestSeen, true);
+          assert.equal(audioSeen, true);
+          stopSeen = true;
+
+          const payload = Buffer.from(JSON.stringify({
+            result: { text: "本地最终结果", utterances: [{ definite: true }] },
+          }), "utf-8");
+          const header = Buffer.from([
+            0b00010001,
+            (MSG_TYPE_FULL_SERVER_RESPONSE << 4) | FLAG_NEGATIVE_SEQUENCE,
+            SERIALIZATION_JSON << 4,
+            0,
+          ]);
+          const sequence = Buffer.alloc(4);
+          sequence.writeInt32BE(-1, 0);
+          const payloadSize = Buffer.alloc(4);
+          payloadSize.writeUInt32BE(payload.length, 0);
+          socket.send(Buffer.concat([header, sequence, payloadSize, payload]));
+          finalResponseSent = true;
+          observed.resolve();
+        } catch (error) {
+          observed.reject(error as Error);
+        }
+      });
+    });
+
+    try {
+      stream = await Promise.race([
+        new VolcanoAsrAdapter().start({
+          sessionId: "local-volcano-session",
+          audioFormat: "pcm",
+          sampleRate: 16000,
+        }),
+        deadline.promise,
+      ]);
+      const finalText = Promise.withResolvers<string>();
+      stream.onFinal((text) => {
+        finalCallbackCount += 1;
+        finalText.resolve(text);
+      });
+      stream.onError((error) => finalText.reject(new Error(error.code)));
+
+      await stream.sendAudioChunk(Buffer.alloc(4));
+      await stream.stop();
+      const [text] = await Promise.race([
+        Promise.all([finalText.promise, observed.promise]),
+        deadline.promise,
+      ]);
+      assert.equal(text, "本地最终结果");
+      assert.equal(finalCallbackCount, 1);
+      assert.equal(fullRequestSeen, true);
+      assert.equal(audioSeen, true);
+      assert.equal(stopSeen, true);
+      assert.equal(finalResponseSent, true);
+    } finally {
+      clearTimeout(deadlineTimer);
+      try {
+        await stream?.cancel();
+        if (!stream) {
+          for (const client of wss.clients) client.close();
+        }
+        if (clientClosed) await clientClosed;
+        for (const client of wss.clients) client.close();
+        const serverClosed = Promise.withResolvers<void>();
+        wss.close((error) => error ? serverClosed.reject(error) : serverClosed.resolve());
+        await serverClosed.promise;
+      } finally {
+        config.VOLCANO_ASR_APP_ID = originalConfig.appId;
+        config.VOLCANO_ASR_ACCESS_KEY = originalConfig.accessKey;
+        config.VOLCANO_ASR_WS_URL = originalConfig.wsUrl;
+        config.VOLCANO_ASR_RESOURCE_ID = originalConfig.resourceId;
+      }
+    }
   });
 });
 
@@ -229,10 +447,21 @@ describe("火山协议帧解析", () => {
     assert.equal(parseFrame(frame), null);
   });
 
-  test("parseFrame 拒绝非法 flag（例如 FLAG_NEGATIVE_SEQUENCE）", () => {
-    const payload = Buffer.from("test");
-    const frame = buildFrame(MSG_TYPE_FULL_SERVER_RESPONSE, FLAG_NEGATIVE_SEQUENCE, SERIALIZATION_JSON, COMPRESSION_NONE, payload);
-    assert.equal(parseFrame(frame), null);
+  test("parseFrame 解析官方最终 Full Server Response 的负 sequence", () => {
+    const payload = Buffer.from(JSON.stringify({ result: { text: "最终结果", utterances: [{ definite: true }] } }), "utf-8");
+    const header = Buffer.from([0b00010001, (MSG_TYPE_FULL_SERVER_RESPONSE << 4) | FLAG_NEGATIVE_SEQUENCE, SERIALIZATION_JSON << 4, 0]);
+    const sequence = Buffer.alloc(4);
+    sequence.writeInt32BE(-1, 0);
+    const payloadSize = Buffer.alloc(4);
+    payloadSize.writeUInt32BE(payload.length, 0);
+    const frame = Buffer.concat([header, sequence, payloadSize, payload]);
+
+    const parsed = parseFrame(frame);
+    assert.ok(parsed);
+    assert.equal(parsed.flags, FLAG_NEGATIVE_SEQUENCE);
+    assert.equal(parsed.sequence, -1);
+    assert.deepEqual(parsed.payload, payload);
+    assert.equal(parseFrame(frame.subarray(0, 7)), null);
   });
 
   test("parseFrame 拒绝非法 serialization 值", () => {

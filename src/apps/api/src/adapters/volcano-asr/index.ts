@@ -151,8 +151,11 @@ export function parseFrame(data: Buffer): ParsedFrame | null {
   if (messageType !== MSG_TYPE_FULL_SERVER_RESPONSE && messageType !== MSG_TYPE_ERROR) return null;
 
   const flags = data[1] & 0x0f;
-  // 服务端只应使用 FLAG_NO_SEQUENCE 或 FLAG_POSITIVE_SEQUENCE
-  if (flags !== FLAG_NO_SEQUENCE && flags !== FLAG_POSITIVE_SEQUENCE) return null;
+  if (
+    flags !== FLAG_NO_SEQUENCE &&
+    flags !== FLAG_POSITIVE_SEQUENCE &&
+    flags !== FLAG_NEGATIVE_SEQUENCE
+  ) return null;
 
   const serialization = (data[2] >> 4) & 0x0f;
   // 服务端只应使用 SERIALIZATION_NONE 或 SERIALIZATION_JSON
@@ -168,7 +171,7 @@ export function parseFrame(data: Buffer): ParsedFrame | null {
   let sequence: number | undefined;
   let errorCode: number | undefined;
 
-  if (flags === FLAG_POSITIVE_SEQUENCE) {
+  if (flags === FLAG_POSITIVE_SEQUENCE || flags === FLAG_NEGATIVE_SEQUENCE) {
     if (data.length < offset + 4) return null;
     sequence = data.readInt32BE(offset);
     offset += 4;
@@ -315,6 +318,77 @@ interface VolcanoResultPayload {
   };
 }
 
+export function buildVolcanoHeaders(input: {
+  appId: string;
+  accessKey: string;
+  resourceId: string;
+  requestId: string;
+}): Record<string, string> {
+  const headers: Record<string, string> = {
+    "X-Api-Resource-Id": input.resourceId,
+    "X-Api-Request-Id": input.requestId,
+    "X-Api-Sequence": "-1",
+  };
+
+  if (input.accessKey) {
+    headers["X-Api-App-Key"] = input.appId;
+    headers["X-Api-Access-Key"] = input.accessKey;
+  } else {
+    headers["X-Api-Key"] = input.appId;
+  }
+
+  return headers;
+}
+
+export function buildVolcanoRequestPayload(): {
+  user: { uid: string };
+  audio: {
+    format: string;
+    rate: number;
+    bits: number;
+    channel: number;
+    codec: string;
+  };
+  request: {
+    model_name: string;
+    enable_punc: boolean;
+    result_type: string;
+    show_utterances: boolean;
+    enable_nonstream: boolean;
+  };
+} {
+  return {
+    user: { uid: "bzr-teacher" },
+    audio: {
+      format: "pcm",
+      rate: 16000,
+      bits: 16,
+      channel: 1,
+      codec: "raw",
+    },
+    request: {
+      model_name: "bigmodel",
+      enable_punc: true,
+      result_type: "full",
+      show_utterances: true,
+      enable_nonstream: true,
+    },
+  };
+}
+
+export function shouldEmitFinalResponse(
+  stopped: boolean,
+  text: string | undefined,
+  utterances: Array<{ definite?: boolean }> | undefined,
+): text is string {
+  return (
+    stopped &&
+    text !== undefined &&
+    text.length > 0 &&
+    utterances?.some((utterance) => utterance.definite === true) === true
+  );
+}
+
 class VolcanoAsrStream implements AsrStream {
   private ws: WebSocket | null = null;
   private sessionId: string;
@@ -335,17 +409,12 @@ class VolcanoAsrStream implements AsrStream {
       const url = config.VOLCANO_ASR_WS_URL;
       const requestId = randomUUID();
 
-      // 新版控制台：X-Api-Key = APP ID；旧版控制台：Authorization: Bearer;{ACCESS_KEY}
-      const headers: Record<string, string> = {
-        "X-Api-Resource-Id": config.VOLCANO_ASR_RESOURCE_ID,
-        "X-Api-Request-Id": requestId,
-        "X-Api-Sequence": "-1",
-      };
-      if (config.VOLCANO_ASR_ACCESS_KEY) {
-        headers["Authorization"] = `Bearer;${config.VOLCANO_ASR_ACCESS_KEY}`;
-      } else {
-        headers["X-Api-Key"] = config.VOLCANO_ASR_APP_ID;
-      }
+      const headers = buildVolcanoHeaders({
+        appId: config.VOLCANO_ASR_APP_ID,
+        accessKey: config.VOLCANO_ASR_ACCESS_KEY,
+        resourceId: config.VOLCANO_ASR_RESOURCE_ID,
+        requestId,
+      });
 
       let settled = false;
       const ws = new WebSocket(url, { headers });
@@ -361,23 +430,7 @@ class VolcanoAsrStream implements AsrStream {
       });
 
       ws.on("open", () => {
-        // 首帧：Full Client Request（JSON 元数据，PCM 16k/16bit/mono）
-        const fullRequest = buildFullClientRequest({
-          user: { uid: "bzr-teacher" },
-          audio: {
-            format: "pcm",
-            rate: 16000,
-            bits: 16,
-            channel: 1,
-            codec: "raw",
-          },
-          request: {
-            model_name: "bigmodel",
-            enable_punc: true,
-            result_type: "full",
-            show_utterances: true,
-          },
-        });
+        const fullRequest = buildFullClientRequest(buildVolcanoRequestPayload());
         try {
           ws.send(fullRequest);
           if (!settled) {
@@ -450,14 +503,9 @@ class VolcanoAsrStream implements AsrStream {
       this.partialCb?.(text);
     }
 
-    // final 只在 definite=true 分句且已 stop 且有非空文本时触发
-    const utterances = json?.result?.utterances;
-    if (Array.isArray(utterances)) {
-      const hasDefinite = utterances.some((u) => u?.definite === true);
-      if (hasDefinite && this.stopped && !this.finalEmitted && typeof text === "string" && text.length > 0) {
-        this.finalEmitted = true;
-        this.finalCb?.(text);
-      }
+    if (shouldEmitFinalResponse(this.stopped, text, json?.result?.utterances)) {
+      this.finalEmitted = true;
+      this.finalCb?.(text);
     }
   }
 
