@@ -4,18 +4,23 @@ export interface TextModelAdapter {
     userMessage: string;
     temperature?: number;
     maxTokens?: number;
+    task?: string;
   }): Promise<string>;
 }
-
 export class MockTextModelAdapter implements TextModelAdapter {
   async complete(input: {
     systemPrompt: string;
     userMessage: string;
     temperature?: number;
     maxTokens?: number;
+    task?: string;
   }): Promise<string> {
     const message = input.userMessage;
     const isRepair = message.includes("请仅返回修复后的合法 JSON");
+    const task = input.task ?? message.match(/PHASE5_TASK:([a-z_]+)/)?.[1];
+    if (task && task !== "confirmation") {
+      return this.buildPhase5(task, message);
+    }
 
     if (message.includes("__FORCE_INVALID_JSON__")) {
       if (isRepair) {
@@ -97,6 +102,73 @@ export class MockTextModelAdapter implements TextModelAdapter {
       clarifyingQuestion: null,
     });
   }
+  private buildPhase5(task: string, message: string): string {
+    const context = parsePhase5Context(message);
+    if (message.includes("__FORCE_INVALID_JSON__")) return "not-json";
+    if (message.includes("__FORCE_INVALID_SCHEMA__")) return JSON.stringify({ studentId: context.studentId });
+    const citation = (record: Phase5MockRecord) => ({
+      recordId: record.id,
+      occurredAt: record.occurredAt,
+      type: record.type,
+      title: record.title,
+    });
+    const cited = (record: Phase5MockRecord, text: string) => ({
+      text,
+      citations: [citation(record)],
+    });
+    if (task === "student_situation") {
+      return JSON.stringify({
+        studentId: context.studentId,
+        facts: context.records.map((record) => cited(record, `${record.type}：${record.summary}`)),
+        possibleClues: [],
+        pendingConfirmations: [],
+        insufficientData: context.records.length === 0,
+        reviewPrompt: "内容仅供老师复核，不替代事实记录或专业判断。",
+      });
+    }
+    if (task === "talk_card") {
+      return JSON.stringify({
+        studentId: context.studentId,
+        recentFacts: context.records.map((record) => cited(record, `${record.type}：${record.summary}`)),
+        actionsTaken: context.records
+          .filter((record) => record.teacherAction)
+          .map((record) => cited(record, `已采取行动：${record.teacherAction}`)),
+        pendingConfirmations: [],
+        suggestedQuestions: ["这段时间最希望老师先了解哪件事？"],
+        citations: context.records.map(citation),
+        reviewPrompt: "内容仅供老师复核，不替代事实记录或专业判断。",
+      });
+    }
+    if (task === "parent_message") {
+      const record = context.records[0];
+      return JSON.stringify({
+        studentId: context.studentId,
+        draft: `家长您好，今天记录到${record.type}：${record.summary}。想和您同步这一情况，也请您在方便时告诉我们孩子近期的感受，谢谢。`,
+        citations: [citation(record)],
+        reviewPrompt: "发送前请老师复核",
+      });
+    }
+    throw new Error("unsupported mock task");
+  }
+}
+
+interface Phase5MockRecord {
+  id: string;
+  occurredAt: string;
+  type: string;
+  title: string;
+  summary: string;
+  teacherAction: string | null;
+}
+
+function parsePhase5Context(message: string): { studentId: string; records: Phase5MockRecord[] } {
+  const start = message.indexOf("PHASE5_CONTEXT_JSON\n");
+  const end = message.indexOf("\nPHASE5_CONTEXT_END", start);
+  if (start < 0 || end < 0) throw new Error("missing Phase 5 context");
+  return JSON.parse(message.slice(start + "PHASE5_CONTEXT_JSON\n".length, end)) as {
+    studentId: string;
+    records: Phase5MockRecord[];
+  };
 }
 
 function extractTranscript(message: string): string {

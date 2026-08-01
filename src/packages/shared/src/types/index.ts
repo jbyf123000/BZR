@@ -91,6 +91,9 @@ export interface Reminder {
   status: ReminderStatus;
   createdAt: string;
   completedAt: string | null;
+  studentAvailable?: boolean;
+  recordAvailable?: boolean;
+  associationUnavailable?: boolean;
 }
 
 export interface VoiceSession {
@@ -163,6 +166,94 @@ export interface QueryStudentResult {
   possibleSignals: string[];
   suggestions: string[];
   safetyNote: string;
+}
+export type RecordRangePreset = 7 | 30 | 90;
+
+export interface RecordTimeRange {
+  preset?: RecordRangePreset;
+  from?: string;
+  to?: string;
+}
+
+export interface RecordTimelineQuery {
+  studentId: string;
+  timeRange: RecordTimeRange;
+  type?: RecordType;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface RecordCitation {
+  recordId: string;
+  occurredAt: string;
+  type: RecordType;
+  title?: string;
+}
+
+export interface CitedText {
+  text: string;
+  citations: RecordCitation[];
+}
+
+export interface StudentSituationResult {
+  studentId: string;
+  facts: CitedText[];
+  possibleClues: CitedText[];
+  pendingConfirmations: CitedText[];
+  insufficientData: boolean;
+  reviewPrompt: string;
+}
+
+export interface TalkCardResult {
+  studentId: string;
+  recentFacts: CitedText[];
+  actionsTaken: CitedText[];
+  pendingConfirmations: CitedText[];
+  suggestedQuestions: string[];
+  citations: RecordCitation[];
+  reviewPrompt: string;
+}
+
+export interface ParentMessageResult {
+  studentId: string;
+  draft: string;
+  citations: RecordCitation[];
+  reviewPrompt: string;
+}
+export interface StudentSituationRequest {
+  studentId: string;
+  timeRange?: RecordTimeRange;
+  type?: RecordType;
+}
+
+export interface TalkCardRequest {
+  studentId: string;
+  timeRange?: RecordTimeRange;
+  recordIds: string[];
+}
+
+export interface ParentMessageRequest {
+  studentId: string;
+  timeRange?: RecordTimeRange;
+  recordId: string;
+}
+
+export interface ReminderCreateRequest {
+  studentId?: string;
+  recordId?: string;
+  dueAt: string;
+  content: string;
+}
+
+export interface ReminderUpdateRequest {
+  status?: "pending" | "completed";
+  dueAt?: string;
+  content?: string;
+}
+
+export interface RecordTimelinePage {
+  items: StudentRecord[];
+  nextCursor: string | null;
 }
 
 export interface User {

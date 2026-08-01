@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import { ok, fail } from "../../shared/api-result.js";
 import { requireAuth } from "../auth/middleware.js";
-import { isRecordType } from "@bzr/shared";
+import { isRecordType, parseRecordTimelineQuery, SchemaValidationError } from "@bzr/shared";
 import {
   listRecords,
-  getRecordById,
+  listRecordTimeline,
+  getRecordForStudent,
   createRecord,
   updateRecord,
   deleteRecord,
@@ -23,15 +24,59 @@ export async function recordRoutes(app: FastifyInstance) {
   });
 
   app.get(
+    "/api/records/timeline",
+    { preHandler: requireAuth },
+    async (req, reply) => {
+      const query = req.query as {
+        studentId?: string;
+        preset?: string;
+        from?: string;
+        to?: string;
+        type?: string;
+        limit?: string;
+        cursor?: string;
+      };
+      try {
+        const allowedKeys = new Set(["studentId", "preset", "from", "to", "type", "limit", "cursor"]);
+        if (Object.keys(query).some((key) => !allowedKeys.has(key))) throw new SchemaValidationError("时间线查询包含未知字段。");
+        const hasRange = query.preset !== undefined || query.from !== undefined || query.to !== undefined;
+        const parsed = parseRecordTimelineQuery({
+          studentId: query.studentId,
+          timeRange: hasRange ? { preset: query.preset === undefined ? undefined : Number(query.preset), from: query.from, to: query.to } : undefined,
+          type: query.type,
+          limit: query.limit === undefined ? undefined : Number(query.limit),
+          cursor: query.cursor,
+        });
+        return reply.send(ok(listRecordTimeline(parsed)));
+      } catch (error) {
+        if (error instanceof SchemaValidationError || error instanceof RecordServiceError) {
+          const status = error instanceof RecordServiceError && error.code === "STUDENT_NOT_FOUND" ? 404 : 400;
+          return reply.status(status).send(fail(error.code, error.message));
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.get(
     "/api/records/:id",
     { preHandler: requireAuth },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const record = getRecordById(id);
+      const query = req.query as Record<string, unknown>;
+      const queryKeys = Object.keys(query);
+      const studentId = query.studentId;
+      if (
+        queryKeys.length !== 1 ||
+        queryKeys[0] !== "studentId" ||
+        typeof studentId !== "string" ||
+        studentId.trim() === ""
+      ) {
+        return reply.status(404).send(fail("RECORD_UNAVAILABLE", "引用记录已删除或不可用。"));
+      }
+      const record = getRecordForStudent(id, studentId.trim());
       if (!record) {
-        return reply
-          .status(404)
-          .send(fail("RECORD_NOT_FOUND", "未找到该记录。"));
+        return reply.status(404).send(fail("RECORD_UNAVAILABLE", "引用记录已删除或不可用。"));
       }
       return reply.send(ok(record));
     },

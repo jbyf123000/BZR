@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import type { Student } from "@bzr/shared";
+import type { RecordTimeRange, Student, StudentRecord } from "@bzr/shared";
 import { api } from "../../lib/api";
 import { RecordTimeline } from "../records/RecordTimeline";
+import { QueryPanel } from "../query/QueryPanel";
+import { ReminderPanel } from "../reminders/ReminderPanel";
 import "./StudentProfilePage.css";
 
 export function StudentProfilePage({
@@ -13,6 +15,9 @@ export function StudentProfilePage({
 }) {
   const [classmates, setClassmates] = useState<Student[]>([student]);
   const [classmatesError, setClassmatesError] = useState("");
+  const [timelineRecords, setTimelineRecords] = useState<StudentRecord[]>([]);
+  const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
+  const [timelineRange, setTimelineRange] = useState<RecordTimeRange>({ preset: 30 });
   const [retryCount, setRetryCount] = useState(0);
 
   // 加载同班学生供 RecordForm 选择；失败时回退为仅当前学生，保证时间线和新增记录仍可用
@@ -100,8 +105,9 @@ export function StudentProfilePage({
           </div>
         </dl>
       </section>
-
-      <RecordTimeline studentId={student.id} students={classmates} />
+      <RecordTimeline studentId={student.id} students={classmates} onRecordsChange={setTimelineRecords} onSelectionChange={setSelectedRecordIds} onRangeChange={setTimelineRange} />
+      <QueryPanel studentId={student.id} records={timelineRecords} selectedRecordIds={selectedRecordIds} timeRange={timelineRange} />
+      <ReminderPanel studentId={student.id} recordId={selectedRecordIds.length === 1 ? selectedRecordIds[0] : undefined} />
     </main>
   );
 }
