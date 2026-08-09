@@ -2,12 +2,23 @@ import type { FastifyInstance } from "fastify";
 import { ok, fail } from "../../shared/api-result.js";
 import { requireAuth } from "../auth/middleware.js";
 import {
+  parseParentMessageRequest,
+  parseStudentSituationRequest,
+  parseTalkCardRequest,
+  SchemaValidationError,
+} from "@bzr/shared";
+import {
   prepareConfirmation,
   queryStudent,
   generateParentMessage,
   generateTalkCard,
   AiServiceError,
 } from "./service.js";
+
+function phase5Error(error: unknown) {
+  if (!(error instanceof AiServiceError)) return fail("AI_GENERATION_FAILED", "生成服务暂时不可用。");
+  return fail(error.code, error.message);
+}
 
 export async function aiRoutes(app: FastifyInstance) {
   app.post(
@@ -58,29 +69,18 @@ export async function aiRoutes(app: FastifyInstance) {
       }
     },
   );
-
   app.post(
     "/api/ai/query-student",
     { preHandler: requireAuth },
     async (req, reply) => {
-      const body = (req.body ?? {}) as {
-        studentId?: string;
-        query?: string;
-        days?: number;
-      };
-
-      if (!body.studentId) {
-        return reply
-          .status(400)
-          .send(fail("VALIDATION_ERROR", "studentId 不能为空。"));
+      try {
+        const body = parseStudentSituationRequest(req.body);
+        return reply.send(ok(await queryStudent(body)));
+      } catch (error) {
+        const status = error instanceof AiServiceError && error.code === "STUDENT_NOT_FOUND" ? 404 : 400;
+        if (error instanceof SchemaValidationError) return reply.status(400).send(fail(error.code, error.message));
+        return reply.status(status).send(phase5Error(error));
       }
-
-      const result = queryStudent(
-        body.studentId,
-        body.query ?? "",
-        body.days ?? 30,
-      );
-      return reply.send(ok(result));
     },
   );
 
@@ -88,19 +88,14 @@ export async function aiRoutes(app: FastifyInstance) {
     "/api/ai/generate-parent-message",
     { preHandler: requireAuth },
     async (req, reply) => {
-      const body = (req.body ?? {}) as {
-        studentId?: string;
-        recordId?: string;
-      };
-
-      if (!body.studentId) {
-        return reply
-          .status(400)
-          .send(fail("VALIDATION_ERROR", "studentId 不能为空。"));
+      try {
+        const body = parseParentMessageRequest(req.body);
+        return reply.send(ok(await generateParentMessage(body)));
+      } catch (error) {
+        const status = error instanceof AiServiceError && error.code === "STUDENT_NOT_FOUND" ? 404 : 400;
+        if (error instanceof SchemaValidationError) return reply.status(400).send(fail(error.code, error.message));
+        return reply.status(status).send(phase5Error(error));
       }
-
-      const result = generateParentMessage(body.studentId, body.recordId);
-      reply.send(ok(result));
     },
   );
 
@@ -108,16 +103,14 @@ export async function aiRoutes(app: FastifyInstance) {
     "/api/ai/generate-talk-card",
     { preHandler: requireAuth },
     async (req, reply) => {
-      const body = (req.body ?? {}) as { studentId?: string };
-
-      if (!body.studentId) {
-        return reply
-          .status(400)
-          .send(fail("VALIDATION_ERROR", "studentId 不能为空。"));
+      try {
+        const body = parseTalkCardRequest(req.body);
+        return reply.send(ok(await generateTalkCard(body)));
+      } catch (error) {
+        const status = error instanceof AiServiceError && error.code === "STUDENT_NOT_FOUND" ? 404 : 400;
+        if (error instanceof SchemaValidationError) return reply.status(400).send(fail(error.code, error.message));
+        return reply.status(status).send(phase5Error(error));
       }
-
-      const result = generateTalkCard(body.studentId);
-      reply.send(ok(result));
     },
   );
 }

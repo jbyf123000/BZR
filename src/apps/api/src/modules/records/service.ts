@@ -1,6 +1,10 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { getDb, transaction } from "../../db/index.js";
-import type { StudentRecord, RecordType } from "@bzr/shared";
+import type { RecordTimelinePage, RecordTimelineQuery, StudentRecord, RecordType } from "@bzr/shared";
+import { isRecordType, parseRecordTimeRange } from "@bzr/shared";
+import config from "../../config/index.js";
 import { getVoiceSession } from "../voice/service.js";
+export const DELETED_RECORD_SOURCE = "__phase5_deleted_record__";
 
 interface RecordRow {
   id: string;
@@ -61,8 +65,8 @@ function getRecordByVoiceSessionId(
 ): StudentRecord | null {
   const db = getDb();
   const row = db
-    .prepare("SELECT * FROM records WHERE voice_session_id = ?")
-    .get(voiceSessionId) as RecordRow | undefined;
+    .prepare("SELECT * FROM records WHERE voice_session_id = ? AND source != ?")
+    .get(voiceSessionId, DELETED_RECORD_SOURCE) as RecordRow | undefined;
   if (!row) return null;
   return rowToStudentRecord(row);
 }
@@ -118,8 +122,8 @@ export function listRecords(filter?: {
 }): StudentRecord[] {
   const db = getDb();
   let sql = "SELECT DISTINCT r.* FROM records r";
-  const params: unknown[] = [];
-  const conditions: string[] = [];
+  const params: unknown[] = [DELETED_RECORD_SOURCE];
+  const conditions: string[] = ["r.source != ?"];
 
   if (filter?.studentId) {
     sql += " INNER JOIN record_students rs ON r.id = rs.record_id";
@@ -156,13 +160,85 @@ export function listRecords(filter?: {
   return rows.map(rowToStudentRecord);
 }
 
+interface TimelineCursor {
+  version: 1;
+  studentId: string;
+  from: string;
+  to: string;
+  type: RecordType | null;
+  limit: number;
+  occurredAt: string;
+  id: string;
+}
+
+function signCursor(payload: string): string {
+  return createHmac("sha256", config.SESSION_SECRET).update(payload).digest("base64url");
+}
+
+function encodeTimelineCursor(cursor: TimelineCursor): string {
+  const payload = Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
+  return `${payload}.${signCursor(payload)}`;
+}
+
+function decodeTimelineCursor(value: string, expected: Omit<TimelineCursor, "occurredAt" | "id">): TimelineCursor {
+  try {
+    const [payload, signature] = value.split(".");
+    if (!payload || !signature) throw new Error("invalid cursor");
+    const actual = Buffer.from(signature, "base64url");
+    const expectedSignature = Buffer.from(signCursor(payload), "base64url");
+    if (actual.length !== expectedSignature.length || !timingSafeEqual(actual, expectedSignature)) throw new Error("invalid cursor");
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Partial<TimelineCursor>;
+    if (parsed.version !== 1 || parsed.studentId !== expected.studentId || parsed.from !== expected.from || parsed.to !== expected.to || parsed.type !== expected.type || parsed.limit !== expected.limit) throw new Error("cursor scope mismatch");
+    if (typeof parsed.occurredAt !== "string" || typeof parsed.id !== "string" || !parsed.id || Number.isNaN(Date.parse(parsed.occurredAt))) throw new Error("invalid cursor");
+    return parsed as TimelineCursor;
+  } catch {
+    throw new RecordServiceError("INVALID_CURSOR", "分页游标无效或不适用于当前筛选条件，请重新加载时间线。");
+  }
+}
+
+export function listRecordTimeline(input: RecordTimelineQuery): RecordTimelinePage {
+  const db = getDb();
+  const student = db.prepare("SELECT id FROM students WHERE id = ?").get(input.studentId) as { id: string } | undefined;
+  if (!student) throw new RecordServiceError("STUDENT_NOT_FOUND", "未找到该学生。");
+  if (input.type !== undefined && !isRecordType(input.type)) throw new RecordServiceError("VALIDATION_ERROR", "type 无效。");
+  const range = input.timeRange.from && input.timeRange.to
+    ? parseRecordTimeRange({ from: input.timeRange.from, to: input.timeRange.to })
+    : parseRecordTimeRange(input.timeRange);
+  const limit = input.limit ?? 20;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new RecordServiceError("VALIDATION_ERROR", "limit 必须在 1 到 50 之间。");
+  const scope = { version: 1 as const, studentId: input.studentId, from: range.from, to: range.to, type: input.type ?? null, limit };
+  const params: unknown[] = [input.studentId, DELETED_RECORD_SOURCE, range.from, range.to];
+  const conditions = ["rs.student_id = ?", "r.source != ?", "r.occurred_at >= ?", "r.occurred_at < ?"];
+  if (input.type) { conditions.push("r.type = ?"); params.push(input.type); }
+  if (input.cursor) {
+    const cursor = decodeTimelineCursor(input.cursor, scope);
+    conditions.push("(r.occurred_at < ? OR (r.occurred_at = ? AND r.id < ?))");
+    params.push(cursor.occurredAt, cursor.occurredAt, cursor.id);
+  }
+  const rows = db.prepare(
+    `SELECT DISTINCT r.* FROM records r INNER JOIN record_students rs ON r.id = rs.record_id
+     WHERE ${conditions.join(" AND ")} ORDER BY r.occurred_at DESC, r.id DESC LIMIT ?`,
+  ).all(...params, limit + 1) as RecordRow[];
+  const hasMore = rows.length > limit;
+  const items = (hasMore ? rows.slice(0, limit) : rows).map(rowToStudentRecord);
+  const last = items.at(-1);
+  return { items, nextCursor: hasMore && last ? encodeTimelineCursor({ ...scope, occurredAt: last.occurredAt, id: last.id }) : null };
+}
+
 export function getRecordById(id: string): StudentRecord | null {
   const db = getDb();
-  const row = db
-    .prepare("SELECT * FROM records WHERE id = ?")
-    .get(id) as RecordRow | undefined;
+  const row = db.prepare("SELECT * FROM records WHERE id = ? AND source != ?").get(id, DELETED_RECORD_SOURCE) as RecordRow | undefined;
   if (!row) return null;
   return rowToStudentRecord(row);
+}
+
+export function getRecordForStudent(id: string, studentId: string): StudentRecord | null {
+  const db = getDb();
+  const row = db.prepare(
+    `SELECT r.* FROM records r INNER JOIN record_students rs ON rs.record_id = r.id
+     WHERE r.id = ? AND rs.student_id = ? AND r.source != ?`,
+  ).get(id, studentId, DELETED_RECORD_SOURCE) as RecordRow | undefined;
+  return row ? rowToStudentRecord(row) : null;
 }
 
 export function createRecord(input: {
@@ -370,14 +446,14 @@ export function updateRecord(
 ): StudentRecord | null {
   const db = getDb();
   const existing = db
-    .prepare("SELECT * FROM records WHERE id = ?")
-    .get(id) as RecordRow | undefined;
+    .prepare("SELECT * FROM records WHERE id = ? AND source != ?")
+    .get(id, DELETED_RECORD_SOURCE) as RecordRow | undefined;
   if (!existing) return null;
 
   const now = new Date().toISOString();
 
   db.prepare(
-    `UPDATE records SET title = ?, summary = ?, details = ?, involved_people_json = ?, teacher_action = ?, follow_up = ?, updated_at = ? WHERE id = ?`,
+    `UPDATE records SET title = ?, summary = ?, details = ?, involved_people_json = ?, teacher_action = ?, follow_up = ?, updated_at = ? WHERE id = ? AND source != ?`,
   ).run(
     input.title ?? existing.title,
     input.summary ?? existing.summary,
@@ -390,6 +466,7 @@ export function updateRecord(
     input.followUp ?? existing.follow_up,
     now,
     id,
+    DELETED_RECORD_SOURCE,
   );
 
   return getRecordById(id);
@@ -397,15 +474,17 @@ export function updateRecord(
 
 export function deleteRecord(id: string): boolean {
   const db = getDb();
-
-  const changes = transaction(() => {
+  const existing = db.prepare("SELECT source FROM records WHERE id = ?").get(id) as { source: string } | undefined;
+  if (!existing || existing.source === DELETED_RECORD_SOURCE) return false;
+  return transaction(() => {
+    const reminderCount = db.prepare("SELECT COUNT(*) AS count FROM reminders WHERE record_id = ?").get(id) as { count: number };
+    if (reminderCount.count > 0) {
+      db.prepare(
+        `UPDATE records SET type = ?, occurred_at = ?, title = ?, summary = ?, details = NULL, involved_people_json = ?, teacher_action = NULL, follow_up = NULL, source = ?, raw_transcript = NULL, normalized_text = NULL, ai_structured_json = NULL, confirmed_by_teacher = 0, voice_session_id = NULL, updated_at = ? WHERE id = ? AND source != ?`,
+      ).run("重要背景", "1970-01-01T00:00:00.000Z", "[已删除记录]", "[已删除记录]", "[]", DELETED_RECORD_SOURCE, new Date().toISOString(), id, DELETED_RECORD_SOURCE);
+      return true;
+    }
     db.prepare("DELETE FROM record_students WHERE record_id = ?").run(id);
-    db.prepare("UPDATE reminders SET record_id = NULL WHERE record_id = ?").run(
-      id,
-    );
-    const result = db.prepare("DELETE FROM records WHERE id = ?").run(id);
-    return result.changes;
+    return Number(db.prepare("DELETE FROM records WHERE id = ?").run(id).changes) > 0;
   });
-
-  return changes > 0;
 }

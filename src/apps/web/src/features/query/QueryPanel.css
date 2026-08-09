@@ -1,0 +1,24 @@
+.query-panel { margin-top: 24px; padding: 18px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-xs); }
+.query-panel > header { display: flex; justify-content: space-between; gap: 16px; align-items: start; margin-bottom: 14px; }
+.query-panel h2 { font-size: 18px; }
+.query-panel__notice, .query-muted { color: var(--color-text-secondary); font-size: 12px; line-height: 1.6; }
+.query-panel__notice { max-width: 340px; text-align: right; }
+.query-panel__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.query-result { margin-top: 14px; padding: 14px; background: var(--color-surface-muted); border-radius: var(--radius-md); }
+.query-result h3 { font-size: 15px; }
+.query-result__section { margin-top: 12px; }
+.query-result__section h4 { font-size: 13px; }
+.query-result__section ul { margin: 6px 0 0; padding-left: 18px; }
+.query-result__section li { margin: 6px 0; line-height: 1.5; }
+.query-citations { display: block; margin-top: 3px; color: var(--color-text-secondary); font-size: 11px; }
+.query-citations button { display: inline; min-height: 0; margin-left: 4px; padding: 1px 4px; color: var(--color-primary-dark); font-size: 11px; text-decoration: underline; }
+.query-review { margin-top: 12px; color: var(--color-text-secondary); font-size: 12px; font-weight: 700; }
+.query-result--draft > header { display: flex; justify-content: space-between; align-items: center; }
+.query-result--draft > header span { color: var(--color-text-secondary); font-size: 11px; }
+.query-draft-button { margin: 5px 5px 5px 0; }
+.query-result textarea { display: block; width: 100%; margin-top: 10px; resize: vertical; }
+.query-copy-status { margin-left: 8px; color: var(--color-text-secondary); font-size: 12px; }
+@media (max-width: 620px) { .query-panel { padding: 14px; } .query-panel > header { display: block; } .query-panel__notice { margin-top: 8px; text-align: left; } }
+.query-citation-detail { margin: 10px 0; padding: 10px 12px; background: var(--color-surface-muted); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.query-citation-detail p { margin: 4px 0; line-height: 1.5; }
+.query-citation-detail small { color: var(--color-text-secondary); }

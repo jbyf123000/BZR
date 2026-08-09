@@ -1,4 +1,19 @@
-import type { ApiResult, Class, Student, StudentRecord, Reminder, UploadVoiceResponse, ConfirmationDraft } from "@bzr/shared";
+import type {
+  ApiResult,
+  Class,
+  Student,
+  StudentRecord,
+  Reminder,
+  UploadVoiceResponse,
+  ConfirmationDraft,
+  RecordRangePreset,
+  RecordTimelinePage,
+  RecordType,
+  RecordTimeRange,
+  StudentSituationResult,
+  TalkCardResult,
+  ParentMessageResult,
+} from "@bzr/shared";
 
 const BASE_URL = "/api";
 
@@ -81,6 +96,37 @@ export const api = {
       `/students${classId ? `?classId=${classId}` : ""}`,
     ),
 
+  getRecordTimeline: (filter: {
+    studentId: string;
+    preset?: RecordRangePreset;
+    from?: string;
+    to?: string;
+    type?: RecordType;
+    limit?: number;
+    cursor?: string;
+  }) => {
+    const params = new URLSearchParams({ studentId: filter.studentId });
+    if (filter.preset) params.set("preset", String(filter.preset));
+    if (filter.from) params.set("from", filter.from);
+    if (filter.to) params.set("to", filter.to);
+    if (filter.type) params.set("type", filter.type);
+    if (filter.limit) params.set("limit", String(filter.limit));
+    if (filter.cursor) params.set("cursor", filter.cursor);
+    return request<RecordTimelinePage>(`/records/timeline?${params.toString()}`);
+  },
+
+  getRecordById: (id: string, studentId: string) =>
+    request<StudentRecord>(`/records/${id}?studentId=${encodeURIComponent(studentId)}`),
+
+  queryStudent: (input: { studentId: string; timeRange?: RecordTimeRange; type?: RecordType }) =>
+    request<StudentSituationResult>("/ai/query-student", { method: "POST", body: JSON.stringify(input) }),
+
+  generateTalkCard: (input: { studentId: string; timeRange?: RecordTimeRange; recordIds: string[] }) =>
+    request<TalkCardResult>("/ai/generate-talk-card", { method: "POST", body: JSON.stringify(input) }),
+
+  generateParentMessage: (input: { studentId: string; timeRange?: RecordTimeRange; recordId: string }) =>
+    request<ParentMessageResult>("/ai/generate-parent-message", { method: "POST", body: JSON.stringify(input) }),
+
   getRecords: (filter?: {
     studentId?: string;
     type?: string;
@@ -95,11 +141,20 @@ export const api = {
     return request<StudentRecord[]>(`/records?${params.toString()}`);
   },
 
-  getReminders: (status?: string) =>
-    request<Reminder[]>(
-      `/reminders${status ? `?status=${status}` : ""}`,
-    ),
+  getReminders: (status?: "pending" | "completed", studentId?: string) => {
+    const params = new URLSearchParams();
+    if (status) params.set("status", status);
+    if (studentId) params.set("studentId", studentId);
+    const query = params.toString();
+    return request<Reminder[]>(`/reminders${query ? `?${query}` : ""}`);
+  },
 
+
+  createReminder: (input: { studentId?: string; recordId?: string; dueAt: string; content: string }) =>
+    request<Reminder>("/reminders", { method: "POST", body: JSON.stringify(input) }),
+
+  completeReminder: (id: string) =>
+    request<Reminder>(`/reminders/${id}`, { method: "PATCH", body: JSON.stringify({ status: "completed" }) }),
   createStudent: (input: {
     classId: string;
     name: string;
