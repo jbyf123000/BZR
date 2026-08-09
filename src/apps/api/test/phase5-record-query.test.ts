@@ -135,7 +135,7 @@ describe("Phase 5 record query", () => {
       studentIds: [student.id], type: "课堂状态", occurredAt: "2026-07-20T10:00:00.000Z",
       title: secret, summary: secret, details: secret, involvedPeople: [secret], teacherAction: secret,
       followUp: secret, source: "voice", rawTranscript: secret, normalizedText: secret,
-      aiStructuredJson: { secret }, voiceSessionId,
+      aiStructuredJson: { intent: "create_record", confidence: 0.9 }, voiceSessionId,
     });
     const reminder = createReminder({ studentId: student.id, recordId: created.record.id, dueAt: new Date(Date.now() + 3_600_000).toISOString(), content: "保留历史" });
     const completed = updateReminder(reminder.id, { status: "completed" });
@@ -171,7 +171,7 @@ describe("Phase 5 record query", () => {
     const retry = createRecord({
       studentIds: [student.id], type: "课堂状态", occurredAt: "2026-07-21T10:00:00.000Z",
       title: "重试记录", summary: "重试记录", source: "voice", rawTranscript: secret,
-      normalizedText: secret, voiceSessionId,
+      normalizedText: secret, aiStructuredJson: { intent: "create_record", confidence: 0.9 }, voiceSessionId,
     });
     assert.equal(retry.created, true);
     assert.notEqual(retry.record.id, created.record.id);
