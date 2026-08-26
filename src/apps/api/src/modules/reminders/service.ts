@@ -125,7 +125,7 @@ export function updateReminder(id: string, input: ReminderUpdateRequest): Remind
   if (input.content !== undefined && typeof input.content !== "string") throw new ReminderServiceError("VALIDATION_ERROR", "提醒内容必须是字符串。");
   if (input.status === undefined && input.dueAt === undefined && input.content === undefined) throw new ReminderServiceError("VALIDATION_ERROR", "提醒更新请求不能为空。");
   if (existing.status === "completed") {
-    if (input.status === "completed") return loadReminder(id);
+    if (input.status === "completed" && input.content === undefined && input.dueAt === undefined) return loadReminder(id);
     throw new ReminderServiceError("INVALID_STATUS_TRANSITION", "已完成提醒不能回退状态或修改。");
   }
   const content = input.content === undefined ? existing.content : input.content.trim();

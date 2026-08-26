@@ -160,13 +160,63 @@ export async function recordRoutes(app: FastifyInstance) {
       const { id } = req.params as { id: string };
       const body = (req.body ?? {}) as Record<string, unknown>;
 
+      const ALLOWED_EDIT_KEYS = new Set([
+        "title",
+        "summary",
+        "details",
+        "involvedPeople",
+        "teacherAction",
+        "followUp",
+      ]);
+      const editKeys = Object.keys(body);
+      if (editKeys.some((key) => !ALLOWED_EDIT_KEYS.has(key))) {
+        return reply
+          .status(400)
+          .send(fail("VALIDATION_ERROR", "编辑请求包含未知字段。"));
+      }
+      if (editKeys.length === 0) {
+        return reply
+          .status(400)
+          .send(fail("VALIDATION_ERROR", "编辑请求不能为空。"));
+      }
+      const parseOptionalEditString = (value: unknown, label: string): string | undefined => {
+        if (typeof value !== "string") {
+          throw new Error(`${label} 必须是字符串。`);
+        }
+        return value;
+      };
+      const parseOptionalEditArray = (value: unknown, label: string): string[] | undefined => {
+        if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+          throw new Error(`${label} 必须是字符串数组。`);
+        }
+        return value;
+      };
+      let title: string | undefined;
+      let summary: string | undefined;
+      let details: string | undefined;
+      let involvedPeople: string[] | undefined;
+      let teacherAction: string | undefined;
+      let followUp: string | undefined;
+      try {
+        title = body.title === undefined ? undefined : parseOptionalEditString(body.title, "title");
+        summary = body.summary === undefined ? undefined : parseOptionalEditString(body.summary, "summary");
+        details = body.details === undefined ? undefined : parseOptionalEditString(body.details, "details");
+        involvedPeople = body.involvedPeople === undefined ? undefined : parseOptionalEditArray(body.involvedPeople, "involvedPeople");
+        teacherAction = body.teacherAction === undefined ? undefined : parseOptionalEditString(body.teacherAction, "teacherAction");
+        followUp = body.followUp === undefined ? undefined : parseOptionalEditString(body.followUp, "followUp");
+      } catch (error) {
+        return reply
+          .status(400)
+          .send(fail("VALIDATION_ERROR", error instanceof Error ? error.message : "编辑请求格式无效。"));
+      }
+
       const record = updateRecord(id, {
-        title: body.title as string,
-        summary: body.summary as string,
-        details: body.details as string,
-        involvedPeople: body.involvedPeople as string[],
-        teacherAction: body.teacherAction as string,
-        followUp: body.followUp as string,
+        title,
+        summary,
+        details,
+        involvedPeople,
+        teacherAction,
+        followUp,
       });
 
       if (!record) {
