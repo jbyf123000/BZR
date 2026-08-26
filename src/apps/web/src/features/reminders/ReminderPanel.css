@@ -1,6 +1,7 @@
 .reminder-panel { margin-top: 24px; padding: 18px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-xs); }
 .reminder-panel > header { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
 .reminder-panel h2 { font-size: 18px; }
+.reminder-association { margin: 10px 0 0; color: var(--color-text-secondary); font-size: 12px; }
 .reminder-tabs { display: flex; gap: 4px; padding: 3px; background: var(--color-surface-muted); border-radius: var(--radius-md); }
 .reminder-tabs button { min-height: 30px; padding: 4px 10px; color: var(--color-text-secondary); font-size: 12px; }
 .reminder-tabs button.active { background: var(--color-surface); color: var(--color-primary-dark); font-weight: 700; border-radius: 4px; }

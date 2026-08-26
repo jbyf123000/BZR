@@ -69,7 +69,7 @@ describe("Phase 5 record query", () => {
   test("Phase 5 生产时间线路由支持类型和鉴权", async () => {
     const { student } = fixture();
     record(student.id, "2026-07-20T10:00:00.000Z", "命中");
-    const response = await app!.inject({ method: "GET", url: `/api/records/timeline?studentId=${student.id}&preset=30&type=${encodeURIComponent("课堂状态")}`, headers: { cookie: cookieHeader } });
+    const response = await app!.inject({ method: "GET", url: `/api/records/timeline?studentId=${student.id}&from=2026-07-01T00:00:00Z&to=2026-08-01T00:00:00Z&type=${encodeURIComponent("课堂状态")}`, headers: { cookie: cookieHeader } });
     assert.equal(response.statusCode, 200);
     assert.equal(response.json().data.items.length, 1);
     const unauthorized = await app!.inject({ method: "GET", url: `/api/records/timeline?studentId=${student.id}&preset=30` });
@@ -86,7 +86,7 @@ describe("Phase 5 record query", () => {
     const { student } = fixture();
     const classroom = record(student.id, "2026-07-20T10:00:00.000Z", "课堂记录");
     createRecord({ studentIds: [student.id], type: "学习情况", occurredAt: classroom.occurredAt, title: "学习记录", summary: "学习", source: "manual" });
-    const page = listRecordTimeline({ studentId: student.id, timeRange: { preset: 30 }, type: "课堂状态", limit: 1 });
+    const page = listRecordTimeline({ studentId: student.id, timeRange: { from: "2026-07-01T00:00:00Z", to: "2026-08-01T00:00:00Z" }, type: "课堂状态", limit: 1 });
     assert.deepEqual(page.items.map((item) => item.type), ["课堂状态"]);
     assert.throws(() => listRecordTimeline({ studentId: student.id, timeRange: { preset: 30 }, limit: 51 }), /limit/);
   });
@@ -175,5 +175,97 @@ describe("Phase 5 record query", () => {
     });
     assert.equal(retry.created, true);
     assert.notEqual(retry.record.id, created.record.id);
+  });
+
+  test("Phase 5 已认证编辑只接受允许字段并支持重新读取", async () => {
+    const { student } = fixture();
+    const target = record(student.id, "2026-07-20T10:00:00.000Z", "原始标题");
+    const headers = { cookie: cookieHeader, "content-type": "application/json" };
+    const edited = await app!.inject({
+      method: "PATCH",
+      url: `/api/records/${target.id}`,
+      headers,
+      payload: { title: "新标题", summary: "新摘要", details: "新详情", involvedPeople: ["目标学生"], teacherAction: "老师行动", followUp: "后续" },
+    });
+    assert.equal(edited.statusCode, 200);
+    const data = edited.json().data;
+    assert.equal(data.title, "新标题");
+    assert.equal(data.summary, "新摘要");
+    assert.equal(data.details, "新详情");
+    assert.deepEqual(data.involvedPeople, ["目标学生"]);
+    assert.equal(data.teacherAction, "老师行动");
+    assert.equal(data.followUp, "后续");
+    const reread = await app!.inject({ method: "GET", url: `/api/records/${target.id}?studentId=${student.id}`, headers });
+    assert.equal(reread.statusCode, 200);
+    assert.equal(reread.json().data.title, "新标题");
+    const partial = await app!.inject({ method: "PATCH", url: `/api/records/${target.id}`, headers, payload: { summary: "仅改摘要" } });
+    assert.equal(partial.statusCode, 200);
+    assert.equal(partial.json().data.title, "新标题");
+    assert.equal(partial.json().data.summary, "仅改摘要");
+  });
+
+  test("Phase 5 编辑失败稳定：未认证、未知字段、非法类型和不存在记录，原记录不变", async () => {
+    const { student } = fixture();
+    const target = record(student.id, "2026-07-20T10:00:00.000Z", "原标题");
+    const headers = { cookie: cookieHeader, "content-type": "application/json" };
+    const unauthorized = await app!.inject({ method: "PATCH", url: `/api/records/${target.id}`, headers: { "content-type": "application/json" }, payload: { title: "x" } });
+    assert.equal(unauthorized.statusCode, 401);
+    const unknownField = await app!.inject({ method: "PATCH", url: `/api/records/${target.id}`, headers, payload: { title: "x", unexpected: true } });
+    assert.equal(unknownField.statusCode, 400);
+    assert.equal(unknownField.json().error.code, "VALIDATION_ERROR");
+    const empty = await app!.inject({ method: "PATCH", url: `/api/records/${target.id}`, headers, payload: {} });
+    assert.equal(empty.statusCode, 400);
+    const wrongTitle = await app!.inject({ method: "PATCH", url: `/api/records/${target.id}`, headers, payload: { title: 123 } });
+    assert.equal(wrongTitle.statusCode, 400);
+    const wrongPeople = await app!.inject({ method: "PATCH", url: `/api/records/${target.id}`, headers, payload: { involvedPeople: "不是数组" } });
+    assert.equal(wrongPeople.statusCode, 400);
+    const wrongItem = await app!.inject({ method: "PATCH", url: `/api/records/${target.id}`, headers, payload: { involvedPeople: [1, 2] } });
+    assert.equal(wrongItem.statusCode, 400);
+    const nullValue = await app!.inject({ method: "PATCH", url: `/api/records/${target.id}`, headers, payload: { title: null } });
+    assert.equal(nullValue.statusCode, 400);
+    const missing = await app!.inject({ method: "PATCH", url: "/api/records/rec_missing", headers, payload: { title: "x" } });
+    assert.equal(missing.statusCode, 404);
+    assert.equal(missing.json().error.code, "RECORD_NOT_FOUND");
+    const unchanged = await app!.inject({ method: "GET", url: `/api/records/${target.id}?studentId=${student.id}`, headers });
+    assert.equal(unchanged.statusCode, 200);
+    assert.equal(unchanged.json().data.title, "原标题");
+  });
+
+  test("Phase 5 删除路由后时间线不可读、提醒历史保留、重复删除 404", async () => {
+    const { student } = fixture();
+    const target = record(student.id, "2026-07-20T10:00:00.000Z", "待删除");
+    const reminder = createReminder({ studentId: student.id, recordId: target.id, dueAt: new Date(Date.now() + 3_600_000).toISOString(), content: "删除后历史" });
+    const completed = updateReminder(reminder.id, { status: "completed" });
+    const completedAt = completed?.completedAt;
+    const headers = { cookie: cookieHeader };
+    const removed = await app!.inject({ method: "DELETE", url: `/api/records/${target.id}`, headers });
+    assert.equal(removed.statusCode, 200);
+    assert.equal(removed.json().data.deleted, true);
+    const timeline = await app!.inject({ method: "GET", url: `/api/records/timeline?studentId=${student.id}&preset=90`, headers });
+    assert.equal(timeline.statusCode, 200);
+    assert.equal(timeline.json().data.items.length, 0);
+    const detail = await app!.inject({ method: "GET", url: `/api/records/${target.id}?studentId=${student.id}`, headers });
+    assert.equal(detail.statusCode, 404);
+    assert.equal(detail.json().error.code, "RECORD_UNAVAILABLE");
+    const repeated = await app!.inject({ method: "DELETE", url: `/api/records/${target.id}`, headers });
+    assert.equal(repeated.statusCode, 404);
+    assert.equal(repeated.json().error.code, "RECORD_NOT_FOUND");
+    const history = listReminders("completed", student.id).find((item) => item.id === reminder.id);
+    assert.equal(history?.recordId, target.id);
+    assert.equal(history?.associationUnavailable, true);
+    assert.equal(history?.completedAt, completedAt);
+    const exportRows = exportAll().records as Array<Record<string, unknown>>;
+    const tombstone = exportRows.find((row) => row.id === target.id);
+    assert.equal(tombstone?.source, "__phase5_deleted_record__");
+  });
+
+  test("Phase 5 production timeline 拒绝超过 365 天的自定义范围", async () => {
+    const { student } = fixture();
+    const response = await app!.inject({
+      method: "GET",
+      url: `/api/records/timeline?studentId=${student.id}&from=2025-01-01T00:00:00Z&to=2026-01-02T00:00:00Z`,
+      headers: { cookie: cookieHeader },
+    });
+    assert.equal(response.statusCode, 400);
   });
 });

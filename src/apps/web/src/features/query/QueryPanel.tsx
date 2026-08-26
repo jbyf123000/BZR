@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { CitedText, ParentMessageResult, RecordTimeRange, RecordCitation, StudentRecord, StudentSituationResult, TalkCardResult } from "@bzr/shared";
 import { api } from "../../lib/api";
 import "./QueryPanel.css";
@@ -26,6 +26,17 @@ export function QueryPanel({ studentId, records, selectedRecordIds, timeRange }:
   const [citationRecord, setCitationRecord] = useState<StudentRecord | null>(null);
   const [citationNotice, setCitationNotice] = useState("");
   const [citationLoading, setCitationLoading] = useState(false);
+
+  useEffect(() => {
+    setQueryResult(null);
+    setTalkCard(null);
+    setParentMessage(null);
+    setCitationRecord(null);
+    setCitationNotice("");
+    setCopyState("");
+    setError("");
+  }, [studentId, timeRange.preset, timeRange.from, timeRange.to]);
+
   const openCitation = async (recordId: string) => {
     const element = document.getElementById(`record-${recordId}`);
     if (element) { element.scrollIntoView({ behavior: "smooth", block: "center" }); setCitationNotice(""); return; }
@@ -50,9 +61,9 @@ export function QueryPanel({ studentId, records, selectedRecordIds, timeRange }:
     {error && <div className="form-error" role="alert">{error}</div>}
     {citationLoading && <div className="query-muted" role="status">正在加载引用记录...</div>}
     {citationNotice && <div className="form-error" role="alert">{citationNotice}</div>}
-    {citationRecord && <div className="query-citation-detail"><strong>{citationRecord.title}</strong><p>{citationRecord.summary}</p><small>recordId：{citationRecord.id} · {citationRecord.type}</small></div>}
+    {citationRecord && <div className="query-citation-detail"><strong>{citationRecord.title}</strong><p>{citationRecord.summary}</p><p><strong>raw transcript：</strong>{citationRecord.rawTranscript || "无"}</p><p><strong>normalized text：</strong>{citationRecord.normalizedText || "无"}</p><small>recordId：{citationRecord.id} · {citationRecord.type} · {citationRecord.confirmedByTeacher ? "已确认" : "待确认"}</small></div>}
     {queryResult && <div className="query-result"><h3>近况查询结果</h3>{queryResult.insufficientData ? <p className="query-empty">当前记录不足，未生成趋势或推测。</p> : <><CitedSection title="近期事实" items={queryResult.facts} onOpen={openCitation} /><CitedSection title="可能相关线索（不是事实）" items={queryResult.possibleClues} onOpen={openCitation} /><CitedSection title="待确认事项" items={queryResult.pendingConfirmations} onOpen={openCitation} /></>}<p className="query-review">{queryResult.reviewPrompt}</p></div>}
     {talkCard && <div className="query-result"><h3>谈话前卡片</h3><CitedSection title="近期事实" items={talkCard.recentFacts} onOpen={openCitation} /><CitedSection title="已采取行动" items={talkCard.actionsTaken} onOpen={openCitation} /><CitedSection title="待确认事项" items={talkCard.pendingConfirmations} onOpen={openCitation} /><section className="query-result__section"><h4>建议提问（不是事实）</h4><ul>{talkCard.suggestedQuestions.map((question) => <li key={question}>{question}</li>)}</ul></section><p className="query-review">{talkCard.reviewPrompt}</p></div>}
-    <div className="query-result query-result--draft"><header><h3>家校沟通草稿</h3><span>不含发送动作</span></header><p className="query-muted">请先在时间线选择一条已确认记录。</p>{selectedRecords.map((record) => <button key={record.id} className="secondary-button query-draft-button" type="button" disabled={Boolean(loading)} onClick={() => void run(`parent-${record.id}`, async () => setParentMessage(await api.generateParentMessage({ studentId, timeRange, recordId: record.id })))}>从“{record.title}”生成草稿</button>)}{parentMessage && <><textarea aria-label="家校沟通草稿，可编辑" value={parentMessage.draft} onChange={(event) => setParentMessage({ ...parentMessage, draft: event.target.value })} rows={5} /><CitationList citations={parentMessage.citations} onOpen={openCitation} /><p className="query-review">{parentMessage.reviewPrompt}</p><button className="secondary-button" type="button" onClick={() => void copyDraft()}>复制草稿</button>{copyState && <span className="query-copy-status" role="status">{copyState}</span>}</>}</div>
+    <div className="query-result query-result--draft"><header><h3>家校沟通草稿</h3><span>不含发送动作</span></header><p className="query-muted">请先在时间线选择一条已确认记录。</p>{selectedRecords.map((record) => <button key={record.id} className="secondary-button query-draft-button" type="button" disabled={Boolean(loading)} onClick={() => void run(`parent-${record.id}`, async () => setParentMessage(await api.generateParentMessage({ studentId, timeRange, recordId: record.id })))}>从“{record.title}”生成草稿</button>)}{parentMessage && <><textarea aria-label="家校沟通草稿，可编辑" value={parentMessage.draft} onChange={(event) => setParentMessage({ ...parentMessage, draft: event.target.value })} rows={5} /><CitationList citations={parentMessage.citations} onOpen={openCitation} /><p className="query-review">{parentMessage.reviewPrompt}</p><button className="secondary-button" type="button" onClick={() => void copyDraft()}>{copyState || "复制草稿"}</button></>}</div>
   </section>;
 }

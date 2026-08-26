@@ -62,6 +62,10 @@ export function RecordTimeline({
   }, [fromDate, preset, toDate]);
 
   const reload = useCallback(async () => {
+    if (preset === 0 && (!fromDate || !toDate)) {
+      setRangeError("");
+      return;
+    }
     setLoading(true);
     setError("");
     setRangeError("");
@@ -86,9 +90,17 @@ export function RecordTimeline({
     } finally {
       setLoading(false);
     }
-  }, [buildFilter, onRangeChange, onRecordsChange, onSelectionChange, studentId, typeFilter]);
+  }, [buildFilter, fromDate, onRangeChange, onRecordsChange, onSelectionChange, preset, studentId, toDate, typeFilter]);
 
   useEffect(() => { void reload(); }, [reload]);
+
+  const applyFilters = async () => {
+    if (preset === 0 && (!fromDate || !toDate)) {
+      setRangeError("请选择完整的自定义日期范围。");
+      return;
+    }
+    await reload();
+  };
 
   const loadMore = async () => {
     if (!cursor || loadingMore) return;
@@ -127,7 +139,14 @@ export function RecordTimeline({
     setActionError("");
     try {
       if (formRecord) {
-        const updated = await api.updateRecord(formRecord.id, draft);
+        const updated = await api.updateRecord(formRecord.id, {
+          title: draft.title,
+          summary: draft.summary,
+          details: draft.details,
+          involvedPeople: draft.involvedPeople,
+          teacherAction: draft.teacherAction,
+          followUp: draft.followUp,
+        });
         setRecords((current) => current.map((item) => item.id === updated.id ? updated : item));
       } else {
         await api.createRecord({ ...draft, source: "manual" });
@@ -165,7 +184,7 @@ export function RecordTimeline({
         <label>时间范围<select value={preset === 0 ? "custom" : String(preset)} onChange={(event) => setPreset(event.target.value === "custom" ? 0 : Number(event.target.value) as Preset)}><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="90">近 90 天</option><option value="custom">自定义</option></select></label>
         {preset === 0 && <><label>开始日期<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label><label>结束日期<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label></>}
         <label>记录类型<select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}><option value={ALL_TYPES}>全部类型</option>{RECORD_TYPES.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-        <button className="secondary-button" type="button" onClick={() => void reload()}>应用筛选</button>
+        <button className="secondary-button" type="button" onClick={() => void applyFilters()}>应用筛选</button>
       </div>
       {rangeError && <div className="form-error" role="alert">{rangeError}</div>}
       {actionError && <div className="page-alert" role="alert">{actionError}</div>}
