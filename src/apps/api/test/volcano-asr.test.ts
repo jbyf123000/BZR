@@ -154,6 +154,24 @@ describe("火山连接请求合同", () => {
     assert.equal("Authorization" in headers, false);
   });
 
+  test("豆包 2.0 小时版忽略残留 Access Key，只用 X-Api-Key", () => {
+    const headers = buildVolcanoHeaders({
+      appId: "app-id",
+      accessKey: "leftover-access-token",
+      resourceId: "volc.seedasr.sauc.duration",
+      requestId: "request-id",
+    });
+
+    assert.deepEqual(headers, {
+      "X-Api-Resource-Id": "volc.seedasr.sauc.duration",
+      "X-Api-Request-Id": "request-id",
+      "X-Api-Sequence": "-1",
+      "X-Api-Key": "app-id",
+    });
+    assert.equal("X-Api-App-Key" in headers, false);
+    assert.equal("X-Api-Access-Key" in headers, false);
+  });
+
   test("final 只在 stop 后收到 definite 的非空结果时触发", () => {
     const definite = [{ definite: true }];
 

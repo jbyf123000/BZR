@@ -48,7 +48,7 @@ const env = {
   VOLCANO_ASR_WS_URL: process.env.VOLCANO_ASR_WS_URL ?? "",
   get VOLCANO_ASR_RESOURCE_ID(): string {
     const raw = (process.env.VOLCANO_ASR_RESOURCE_ID ?? "").trim();
-    return raw || "volc.bigasr.sauc.duration";
+    return raw || "volc.seedasr.sauc.duration";
   },
 
   TEXT_MODEL_PROVIDER: process.env.TEXT_MODEL_PROVIDER ?? "doubao",
