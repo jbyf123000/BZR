@@ -4,6 +4,7 @@ import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import config from "./config/index.js";
 import { initDb } from "./db/index.js";
+import { isAllowedWebOrigin } from "./shared/cors-origin.js";
 import { authRoutes } from "./modules/auth/routes.js";
 import { classRoutes } from "./modules/classes/routes.js";
 import { studentRoutes } from "./modules/students/routes.js";
@@ -32,7 +33,9 @@ async function buildServer() {
   registerErrorHandler(app);
 
   await app.register(cors, {
-    origin: config.WEB_ORIGIN,
+    origin: (origin, cb) => {
+      cb(null, isAllowedWebOrigin(origin, config.WEB_ORIGIN));
+    },
     credentials: true,
   });
 

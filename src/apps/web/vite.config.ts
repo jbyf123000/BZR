@@ -9,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig(({ mode }) => {
   const projectRoot = path.resolve(__dirname, "../..");
   const env = loadEnv(mode, projectRoot, "");
-  const apiPort = env.APP_PORT || "3001";
+  const apiPort = process.env.APP_PORT || env.APP_PORT || "3001";
 
   return {
     root: __dirname,
@@ -62,11 +62,15 @@ export default defineConfig(({ mode }) => {
     }),
     ],
     server: {
+      host: true,
       port: 5173,
+      strictPort: true,
+      allowedHosts: true,
       proxy: {
         "/api": {
-          target: `http://localhost:${apiPort}`,
+          target: `http://127.0.0.1:${apiPort}`,
           changeOrigin: true,
+          ws: true,
         },
       },
     },
