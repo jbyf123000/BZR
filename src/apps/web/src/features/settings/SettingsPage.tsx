@@ -1,4 +1,6 @@
+import { useState } from "react";
 import type { InputMode } from "../../lib/preferences";
+import { api } from "../../lib/api";
 import "./SettingsPage.css";
 
 export function SettingsPage({
@@ -8,6 +10,33 @@ export function SettingsPage({
   defaultInputMode: InputMode;
   onDefaultInputModeChange: (mode: InputMode) => void;
 }) {
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const [exportMeta, setExportMeta] = useState("");
+
+  const downloadExport = async () => {
+    setExporting(true);
+    setExportError("");
+    setExportMeta("");
+    try {
+      const payload = await api.exportAll();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `bzr-export-${payload.generatedAt.slice(0, 10)}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setExportMeta(`已下载 schemaVersion ${payload.schemaVersion} · ${payload.generatedAt}。JSON 不含音频文件。`);
+    } catch (requestError) {
+      setExportError(requestError instanceof Error ? requestError.message : "导出失败。");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <main className="settings-page page-layout">
       <header className="page-header">
@@ -60,9 +89,23 @@ export function SettingsPage({
         </div>
       </section>
 
+      <section className="settings-section settings-section--export" aria-labelledby="export-setting-title">
+        <div className="settings-section__heading">
+          <div>
+            <h2 id="export-setting-title">数据导出</h2>
+            <p>下载当前账号下的业务 JSON。不含音频文件，也不会改写在线数据。</p>
+          </div>
+        </div>
+        <button className="primary-button" type="button" disabled={exporting} onClick={() => void downloadExport()}>
+          {exporting ? "导出中..." : "导出全部数据"}
+        </button>
+        {exportError && <div className="form-error" role="alert">{exportError}</div>}
+        {exportMeta && <p className="settings-export-meta">{exportMeta}</p>}
+      </section>
+
       <section className="settings-note">
         <h2>隐私说明</h2>
-        <p>输入偏好只保存在当前浏览器，不包含密码、学生资料或录音内容。</p>
+        <p>输入偏好只保存在当前浏览器，不包含密码、学生资料或录音内容。导出文件请保存在私有位置。</p>
       </section>
     </main>
   );

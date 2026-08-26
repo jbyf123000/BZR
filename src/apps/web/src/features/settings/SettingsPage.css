@@ -103,6 +103,20 @@
 
 .settings-note { margin-top: 16px; }
 
+.settings-section--export {
+  margin-top: 16px;
+}
+
+.settings-section--export .primary-button {
+  margin-top: 16px;
+}
+
+.settings-export-meta {
+  margin-top: 12px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
 @media (max-width: 560px) {
   .setting-options { grid-template-columns: 1fr; }
 }

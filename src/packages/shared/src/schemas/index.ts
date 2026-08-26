@@ -617,3 +617,5 @@ export function parseReminderListQuery(value: unknown): { studentId?: string; st
     status: value.status as "pending" | "completed" | undefined,
   };
 }
+
+export const EXPORT_SCHEMA_VERSION = 1;

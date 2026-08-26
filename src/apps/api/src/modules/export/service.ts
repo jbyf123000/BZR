@@ -1,33 +1,39 @@
+import type { FullDataExport, StudentDataExport } from "@bzr/shared";
 import { getDb } from "../../db/index.js";
 
-export function exportAll(): {
-  classes: unknown[];
-  students: unknown[];
-  records: unknown[];
-  reminders: unknown[];
+const EXPORT_SCHEMA_VERSION = 1;
+
+function metadata(): {
+  schemaVersion: number;
+  generatedAt: string;
+  appVersion: string;
   exportedAt: string;
 } {
-  const db = getDb();
-
+  const generatedAt = new Date().toISOString();
   return {
-    classes: db.prepare("SELECT * FROM classes").all(),
-    students: db.prepare("SELECT * FROM students").all(),
-    records: db.prepare("SELECT * FROM records").all(),
-    reminders: db.prepare("SELECT * FROM reminders").all(),
-    exportedAt: new Date().toISOString(),
+    schemaVersion: EXPORT_SCHEMA_VERSION,
+    generatedAt,
+    appVersion: process.env.APP_VERSION ?? "0.1.0",
+    exportedAt: generatedAt,
   };
 }
 
-export function exportByStudent(studentId: string): {
-  student: unknown;
-  records: unknown[];
-  reminders: unknown[];
-  exportedAt: string;
-} {
+export function exportAll(): FullDataExport {
   const db = getDb();
+  return {
+    ...metadata(),
+    classes: db.prepare("SELECT * FROM classes").all(),
+    students: db.prepare("SELECT * FROM students").all(),
+    records: db.prepare("SELECT * FROM records").all(),
+    recordStudents: db.prepare("SELECT * FROM record_students").all(),
+    reminders: db.prepare("SELECT * FROM reminders").all(),
+    voiceSessions: db.prepare("SELECT * FROM voice_sessions").all(),
+  };
+}
 
+export function exportByStudent(studentId: string): StudentDataExport {
+  const db = getDb();
   const student = db.prepare("SELECT * FROM students WHERE id = ?").get(studentId);
-
   const records = db
     .prepare(
       `SELECT r.* FROM records r
@@ -36,15 +42,22 @@ export function exportByStudent(studentId: string): {
        ORDER BY r.occurred_at DESC`,
     )
     .all(studentId);
-
+  const recordStudents = db
+    .prepare(
+      `SELECT rs.* FROM record_students rs
+       INNER JOIN records r ON r.id = rs.record_id
+       WHERE rs.student_id = ?`,
+    )
+    .all(studentId);
   const reminders = db
     .prepare("SELECT * FROM reminders WHERE student_id = ? ORDER BY due_at ASC")
     .all(studentId);
 
   return {
+    ...metadata(),
     student,
     records,
+    recordStudents,
     reminders,
-    exportedAt: new Date().toISOString(),
   };
 }

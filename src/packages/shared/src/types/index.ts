@@ -251,6 +251,29 @@ export interface ReminderUpdateRequest {
   content?: string;
 }
 
+export interface DataExportMeta {
+  schemaVersion: number;
+  generatedAt: string;
+  appVersion: string;
+  exportedAt: string;
+}
+
+export interface FullDataExport extends DataExportMeta {
+  classes: unknown[];
+  students: unknown[];
+  records: unknown[];
+  recordStudents: unknown[];
+  reminders: unknown[];
+  voiceSessions: unknown[];
+}
+
+export interface StudentDataExport extends DataExportMeta {
+  student: unknown;
+  records: unknown[];
+  recordStudents: unknown[];
+  reminders: unknown[];
+}
+
 export interface RecordTimelinePage {
   items: StudentRecord[];
   nextCursor: string | null;

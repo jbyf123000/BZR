@@ -13,6 +13,7 @@ import type {
   StudentSituationResult,
   TalkCardResult,
   ParentMessageResult,
+  FullDataExport,
 } from "@bzr/shared";
 
 const BASE_URL = "/api";
@@ -260,5 +261,5 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  exportAll: () => request<Record<string, unknown>>("/export/all"),
+  exportAll: () => request<FullDataExport>("/export/all"),
 };
