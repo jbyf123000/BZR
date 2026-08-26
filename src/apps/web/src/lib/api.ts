@@ -223,15 +223,27 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  prepareConfirmation: (input: {
-    classId: string;
-    finalTranscript?: string;
-    voiceSessionId?: string;
-  }) =>
-    request<ConfirmationDraft>("/ai/prepare-confirmation", {
+  prepareConfirmation: (
+    input: {
+      classId: string;
+      finalTranscript?: string;
+      voiceSessionId?: string;
+    },
+    init?: { signal?: AbortSignal },
+  ) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 28_000);
+    const onAbort = () => controller.abort();
+    init?.signal?.addEventListener("abort", onAbort);
+    return request<ConfirmationDraft>("/ai/prepare-confirmation", {
       method: "POST",
       body: JSON.stringify(input),
-    }),
+      signal: controller.signal,
+    }).finally(() => {
+      clearTimeout(timer);
+      init?.signal?.removeEventListener("abort", onAbort);
+    });
+  },
 
   updateRecord: (
     id: string,

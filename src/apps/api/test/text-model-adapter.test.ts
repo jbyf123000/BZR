@@ -18,6 +18,10 @@ describe("Doubao text model adapter", () => {
     assert.equal(resolveChatCompletionsUrl("https://ark.cn-beijing.volces.com/api/v3"), `${DEFAULT_DOUBAO_CHAT_URL}`);
     assert.equal(resolveChatCompletionsUrl(DEFAULT_DOUBAO_CHAT_URL), DEFAULT_DOUBAO_CHAT_URL);
     assert.equal(stripModelFence("```json\n{\"a\":1}\n```"), "{\"a\":1}");
+    assert.equal(
+      stripModelFence("整理如下：\n```json\n{\"ok\":true}\n```"),
+      "{\"ok\":true}",
+    );
   });
 
   test("Doubao adapter 用 Bearer 调用且错误信息不含密钥", async () => {

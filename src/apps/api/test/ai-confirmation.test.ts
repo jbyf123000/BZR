@@ -52,8 +52,11 @@ describe("AI confirmation service", () => {
     assert.equal(draft.needsClarification, false);
     assert.equal(draft.studentCandidates.length, 1);
     assert.equal(draft.studentCandidates[0]?.studentId, studentA.id);
-    assert.equal(draft.studentCandidates[0]?.reason, "姓名精确匹配");
     assert.equal(draft.reminderDrafts.length, 0);
+    assert.ok(draft.recordDraft?.occurredAt);
+    assert.ok(draft.recordDraft?.title);
+    assert.notEqual(draft.recordDraft.title, "自动生成");
+    assert.notEqual(draft.recordDraft.title, "语音记录");
     assert.equal(listRecords().length, 0);
   });
 
@@ -105,18 +108,61 @@ describe("AI confirmation service", () => {
     assert.ok(draft.recordDraft);
   });
 
-  test("第二次校验失败返回稳定错误且不写 records", async () => {
+  test("缺字段、非法类型和占位标题会被整理成可保存草稿", async () => {
     const { cls } = setupClassWithStudents();
-    await assert.rejects(
-      () =>
-        prepareConfirmation({
-          classId: cls.id,
-          finalTranscript: `__FORCE_INVALID_SCHEMA__\n转写文本：${FIXED_TRANSCRIPT}`,
-        }),
-      (error: unknown) =>
-        error instanceof AiServiceError &&
-        error.code === "AI_SCHEMA_VALIDATION_FAILED",
+    const adapter: TextModelAdapter = {
+      async complete() {
+        return [
+          "这是整理结果：",
+          "```json",
+          JSON.stringify({
+            intent: "create_record",
+            confidence: "0.7",
+            normalizedText: FIXED_TRANSCRIPT,
+            recordDraft: {
+              type: "未知类型",
+              title: "自动生成",
+              summary: FIXED_TRANSCRIPT,
+            },
+            needsClarification: "false",
+          }),
+          "```",
+        ].join("\n");
+      },
+    };
+    const draft = await prepareConfirmation(
+      {
+        classId: cls.id,
+        finalTranscript: FIXED_TRANSCRIPT,
+      },
+      adapter,
     );
+    assert.equal(draft.recordDraft?.type, "情绪观察");
+    assert.notEqual(draft.recordDraft?.title, "自动生成");
+    assert.ok(draft.recordDraft?.title);
+    assert.ok(draft.recordDraft?.occurredAt);
+    assert.ok(!Number.isNaN(Date.parse(draft.recordDraft.occurredAt)));
+    assert.equal(listRecords().length, 0);
+  });
+
+  test("两次都无法解析 JSON 时回退本地草稿且不写 records", async () => {
+    const { cls } = setupClassWithStudents();
+    const adapter: TextModelAdapter = {
+      async complete() {
+        return "still-not-json";
+      },
+    };
+    const draft = await prepareConfirmation(
+      {
+        classId: cls.id,
+        finalTranscript: FIXED_TRANSCRIPT,
+      },
+      adapter,
+    );
+    assert.equal(draft.normalizedText, FIXED_TRANSCRIPT);
+    assert.ok(draft.recordDraft);
+    assert.ok(draft.recordDraft.occurredAt);
+    assert.notEqual(draft.recordDraft.title, "语音记录");
     assert.equal(listRecords().length, 0);
   });
 

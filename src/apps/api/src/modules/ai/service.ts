@@ -13,7 +13,7 @@ import type {
 import {
   PARENT_MESSAGE_REVIEW_PROMPT,
   PHASE5_REVIEW_PROMPT,
-  parseConfirmationDraft,
+  isRecordType,
   parseModelConfirmationOutput,
   parseParentMessageResult,
   parseRecordTimeRange,
@@ -30,24 +30,11 @@ import { getVoiceSession } from "../voice/service.js";
 
 const AI_GENERATION_TIMEOUT_MS = 20_000;
 const MAX_TRANSCRIPT_LENGTH = 4000;
-const MODEL_OUTPUT_ALLOW = new Set([
-  "intent",
-  "confidence",
-  "normalizedText",
-  "recordDraft",
-  "needsClarification",
-  "clarifyingQuestion",
-]);
-const RECORD_DRAFT_ALLOW = new Set([
-  "type",
-  "occurredAt",
-  "occurredAtText",
-  "title",
-  "summary",
-  "details",
-  "teacherAction",
-  "followUp",
-]);
+const PLACEHOLDER_TITLES: Record<string, true> = {
+  自动生成: true,
+  语音记录: true,
+  标题: true,
+};
 
 export class AiServiceError extends Error {
   constructor(
@@ -171,17 +158,148 @@ function matchStudentCandidates(
   return candidates;
 }
 
+function titleFromText(text: string): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (!compact) return "学生动态";
+  return compact.length <= 24 ? compact : compact.slice(0, 24);
+}
+
+function isUsableTitle(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && PLACEHOLDER_TITLES[trimmed] !== true;
+}
+
+function coerceFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function coerceBoolean(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return undefined;
+}
+
+function coerceIsoOrNull(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "string") return null;
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) return null;
+  return new Date(time).toISOString();
+}
+
+function extractJsonValue(raw: string): unknown {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  const candidate = fenced?.[1]?.trim() ?? trimmed;
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      return JSON.parse(candidate.slice(start, end + 1));
+    }
+    throw new SyntaxError("not json");
+  }
+}
+
+function coerceRecordDraft(
+  value: unknown,
+  fallbackText: string,
+): Record<string, unknown> {
+  const raw =
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const summary =
+    typeof raw.summary === "string" && raw.summary.trim()
+      ? raw.summary.trim()
+      : fallbackText;
+  const occurredAt = coerceIsoOrNull(raw.occurredAt);
+  return {
+    type: isRecordType(raw.type) ? raw.type : "情绪观察",
+    occurredAt,
+    occurredAtText:
+      typeof raw.occurredAtText === "string"
+        ? raw.occurredAtText
+        : occurredAt === null && typeof raw.occurredAt === "string"
+          ? raw.occurredAt
+          : null,
+    title: isUsableTitle(raw.title) ? raw.title.trim() : titleFromText(summary),
+    summary,
+    details: typeof raw.details === "string" ? raw.details : null,
+    teacherAction: typeof raw.teacherAction === "string" ? raw.teacherAction : null,
+    followUp: typeof raw.followUp === "string" ? raw.followUp : null,
+  };
+}
+
+function applyConfirmationDefaults(draft: ConfirmationDraft): ConfirmationDraft {
+  if (!draft.recordDraft) return draft;
+  const summary = draft.recordDraft.summary.trim() || draft.normalizedText;
+  return {
+    ...draft,
+    recordDraft: {
+      ...draft.recordDraft,
+      occurredAt: draft.recordDraft.occurredAt ?? new Date().toISOString(),
+      title: isUsableTitle(draft.recordDraft.title)
+        ? draft.recordDraft.title.trim()
+        : titleFromText(summary),
+      summary,
+    },
+  };
+}
+
+function buildFallbackDraft(
+  transcript: string,
+  students: ClassStudentRow[],
+): ConfirmationDraft {
+  const studentCandidates = matchStudentCandidates(transcript, students);
+  return applyConfirmationDefaults({
+    intent: studentCandidates.length === 1 ? "create_record" : "clarify",
+    confidence: studentCandidates.length > 0 ? 0.8 : 0.5,
+    normalizedText: transcript,
+    studentCandidates,
+    recordDraft: {
+      type: "情绪观察",
+      occurredAt: null,
+      occurredAtText: null,
+      title: titleFromText(transcript),
+      summary: transcript,
+      details: null,
+      teacherAction: null,
+      followUp: null,
+    },
+    reminderDrafts: [],
+    needsClarification: studentCandidates.length !== 1,
+    clarifyingQuestion:
+      studentCandidates.length === 0
+        ? "未能识别学生，请确认是哪个学生。"
+        : studentCandidates.length > 1
+          ? "匹配到多名学生，请确认是哪一位。"
+          : null,
+  });
+}
+
 function buildSystemPrompt(): string {
   return [
     "你是班主任记录整理助手。",
     "仅根据提供的转写文本和当前班级学生姓名/别名整理一条记录草稿。",
     "只允许 intent 为 create_record 或 clarify。",
     "不要编造学生 ID。",
-    "发生时间不确定时 occurredAt 必须为 null。",
+    "发生时间未明确提及或无法确定时，occurredAt 必须为 null。",
+    "title 必须是根据转写归纳的简短事件标题，禁止输出自动生成、语音记录、标题等占位词。",
     "只返回 JSON 对象，字段必须恰好为：intent, confidence, normalizedText, recordDraft, needsClarification, clarifyingQuestion。",
     "recordDraft 字段必须恰好为：type, occurredAt, occurredAtText, title, summary, details, teacherAction, followUp。",
+    "可空字段缺失时填 null，不要省略字段。",
     "type 只能是：情绪观察、课堂状态、学习情况、同伴关系、纪律事件、正向表现、家校沟通、谈话记录、重要背景、跟进提醒。",
-    "示例：{\"intent\":\"create_record\",\"confidence\":0.8,\"normalizedText\":\"……\",\"recordDraft\":{\"type\":\"正向表现\",\"occurredAt\":null,\"occurredAtText\":null,\"title\":\"……\",\"summary\":\"……\",\"details\":null,\"teacherAction\":null,\"followUp\":null},\"needsClarification\":false,\"clarifyingQuestion\":null}",
+    "示例：{\"intent\":\"create_record\",\"confidence\":0.8,\"normalizedText\":\"……\",\"recordDraft\":{\"type\":\"情绪观察\",\"occurredAt\":null,\"occurredAtText\":null,\"title\":\"……\",\"summary\":\"……\",\"details\":null,\"teacherAction\":null,\"followUp\":null},\"needsClarification\":false,\"clarifyingQuestion\":null}",
   ].join("");
 }
 
@@ -218,6 +336,9 @@ function buildRepairPrompt(raw: string, originalUserMessage: string): string {
     "请仅返回修复后的合法 JSON。",
     "字段仅允许：intent, confidence, normalizedText, recordDraft, needsClarification, clarifyingQuestion。",
     "intent 只能是 create_record 或 clarify。",
+    "recordDraft 字段必须恰好为：type, occurredAt, occurredAtText, title, summary, details, teacherAction, followUp。",
+    "title 必须是根据转写归纳的简短事件标题，禁止占位词。",
+    "可空字段缺失时填 null。",
     "原始请求：",
     originalUserMessage.slice(0, 1200),
     "以下是需要修复的内容：",
@@ -225,27 +346,31 @@ function buildRepairPrompt(raw: string, originalUserMessage: string): string {
   ].join("\n");
 }
 
-function pickAllowed(value: Record<string, unknown>, allowed: Set<string>): Record<string, unknown> {
-  const picked: Record<string, unknown> = {};
-  for (const key of allowed) {
-    if (key in value) picked[key] = value[key];
-  }
-  return picked;
-}
-
 function sanitizeModelOutput(value: unknown): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
-  const picked = pickAllowed(value, MODEL_OUTPUT_ALLOW);
-  if (picked.recordDraft && typeof picked.recordDraft === "object" && !Array.isArray(picked.recordDraft)) {
-    picked.recordDraft = pickAllowed(picked.recordDraft, RECORD_DRAFT_ALLOW);
-  }
-  return picked;
+  const raw = value as Record<string, unknown>;
+  const normalizedText =
+    typeof raw.normalizedText === "string" ? raw.normalizedText.trim() : "";
+  const intent = raw.intent === "clarify" ? "clarify" : "create_record";
+  const recordDraft =
+    raw.recordDraft === null && intent === "clarify"
+      ? null
+      : coerceRecordDraft(raw.recordDraft, normalizedText);
+  return {
+    intent,
+    confidence: coerceFiniteNumber(raw.confidence) ?? 0.5,
+    normalizedText,
+    recordDraft,
+    needsClarification: coerceBoolean(raw.needsClarification) ?? intent === "clarify",
+    clarifyingQuestion:
+      typeof raw.clarifyingQuestion === "string" ? raw.clarifyingQuestion : null,
+  };
 }
 
 function parseModelJson(raw: string) {
   let parsed: unknown;
   try {
-    parsed = sanitizeModelOutput(JSON.parse(raw));
+    parsed = sanitizeModelOutput(extractJsonValue(raw));
   } catch (error) {
     if (error instanceof SyntaxError) {
       throw new AiServiceError("AI_INVALID_JSON", "整理结果不是合法 JSON。");
@@ -261,6 +386,7 @@ function parseModelJson(raw: string) {
     throw error;
   }
 }
+
 
 async function completeWithRetry(
   adapter: TextModelAdapter,
@@ -303,6 +429,24 @@ async function completeWithRetry(
   }
 }
 
+function loadPrepareContext(input: {
+  classId: string;
+  finalTranscript?: string;
+  voiceSessionId?: string;
+}): { transcript: string; students: ClassStudentRow[] } {
+  if (!input.classId) {
+    throw new AiServiceError("VALIDATION_ERROR", "classId 不能为空。");
+  }
+  const transcript = resolveTranscript(input);
+  if (transcript.length > MAX_TRANSCRIPT_LENGTH) {
+    throw new AiServiceError(
+      "VALIDATION_ERROR",
+      "转写文本过长，请缩短后重试。",
+    );
+  }
+  return { transcript, students: loadClassStudents(input.classId) };
+}
+
 export async function prepareConfirmation(
   input: {
     classId: string;
@@ -311,24 +455,25 @@ export async function prepareConfirmation(
   },
   adapter: TextModelAdapter = createTextModelAdapter(),
 ): Promise<ConfirmationDraft> {
-  if (!input.classId) {
-    throw new AiServiceError("VALIDATION_ERROR", "classId 不能为空。");
-  }
+  const { transcript, students } = loadPrepareContext(input);
 
-  const transcript = resolveTranscript(input);
-  if (transcript.length > MAX_TRANSCRIPT_LENGTH) {
-    throw new AiServiceError(
-      "VALIDATION_ERROR",
-      "转写文本过长，请缩短后重试。",
+  let modelOutput;
+  try {
+    modelOutput = await completeWithRetry(
+      adapter,
+      buildSystemPrompt(),
+      buildUserPrompt(transcript, students),
     );
+  } catch (error) {
+    if (
+      error instanceof AiServiceError &&
+      (error.code === "AI_INVALID_JSON" ||
+        error.code === "AI_SCHEMA_VALIDATION_FAILED")
+    ) {
+      return buildFallbackDraft(transcript, students);
+    }
+    throw error;
   }
-
-  const students = loadClassStudents(input.classId);
-  const modelOutput = await completeWithRetry(
-    adapter,
-    buildSystemPrompt(),
-    buildUserPrompt(transcript, students),
-  );
 
   const studentCandidates = matchStudentCandidates(
     transcript,
@@ -357,7 +502,7 @@ export async function prepareConfirmation(
     }
   }
 
-  return {
+  return applyConfirmationDefaults({
     intent,
     confidence: modelOutput.confidence,
     normalizedText: modelOutput.normalizedText,
@@ -366,40 +511,14 @@ export async function prepareConfirmation(
     reminderDrafts: [],
     needsClarification,
     clarifyingQuestion,
-  };
+  });
 }
 
 export function normalizeTranscript(
   text: string,
   classId: string,
 ): ConfirmationDraft {
-  const students = loadClassStudents(classId);
-  const studentCandidates = matchStudentCandidates(text, students);
-
-  return {
-    intent: studentCandidates.length === 1 ? "create_record" : "clarify",
-    confidence: studentCandidates.length > 0 ? 0.8 : 0.5,
-    normalizedText: text,
-    studentCandidates,
-    recordDraft: {
-      type: "情绪观察" as RecordType,
-      occurredAt: null,
-      occurredAtText: null,
-      title: "语音记录",
-      summary: text,
-      details: null,
-      teacherAction: null,
-      followUp: null,
-    },
-    reminderDrafts: [],
-    needsClarification: studentCandidates.length !== 1,
-    clarifyingQuestion:
-      studentCandidates.length === 0
-        ? "未能识别学生，请确认是哪个学生。"
-        : studentCandidates.length > 1
-          ? "匹配到多名学生，请确认是哪一位。"
-          : null,
-  };
+  return buildFallbackDraft(text, loadClassStudents(classId));
 }
 
 interface Phase5RecordRow {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Class, ConfirmationDraft, Student } from "@bzr/shared";
 import type { InputMode } from "../../lib/preferences";
-import { api, ApiClientError } from "../../lib/api";
+import { api } from "../../lib/api";
 import {
   ConfirmationCard,
   type ConfirmationCardValues,
@@ -33,6 +33,131 @@ interface PendingConfirmation {
   simulated: boolean;
 }
 
+const prepareJobs = new Map<string, AbortController>();
+
+function prepareJobKey(sessionId: string, classId: string): string {
+  return `${sessionId}:${classId}`;
+}
+
+function abortPrepareJobs(sessionId: string): void {
+  for (const [key, controller] of prepareJobs) {
+    if (key.startsWith(`${sessionId}:`)) {
+      controller.abort();
+      prepareJobs.delete(key);
+    }
+  }
+}
+
+function startPrepareJob(
+  sessionId: string,
+  classId: string,
+  transcript: string,
+  onDraft: (draft: ConfirmationDraft) => void,
+  onSettled: () => void,
+): void {
+  const key = prepareJobKey(sessionId, classId);
+  if (prepareJobs.has(key)) return;
+  const controller = new AbortController();
+  prepareJobs.set(key, controller);
+  void api
+    .prepareConfirmation(
+      {
+        classId,
+        voiceSessionId: sessionId,
+        finalTranscript: transcript,
+      },
+      { signal: controller.signal },
+    )
+    .then((draft) => {
+      if (controller.signal.aborted) return;
+      onDraft(draft);
+    })
+    .catch((error: unknown) => {
+      if (
+        controller.signal.aborted ||
+        (error instanceof Error && error.name === "AbortError")
+      ) {
+        return;
+      }
+    })
+    .finally(() => {
+      if (prepareJobs.get(key) === controller) prepareJobs.delete(key);
+      if (!controller.signal.aborted) onSettled();
+    });
+}
+
+const MAX_PREPARE_TRANSCRIPT_LENGTH = 4000;
+
+function validatePrepareParams(input: {
+  classId: string;
+  transcript: string;
+  voiceSessionId: string;
+  classesLoaded: boolean;
+  classCount: number;
+}): string | null {
+  if (!input.classesLoaded) return null;
+  if (!input.classId) {
+    return input.classCount === 0
+      ? "请先创建班级后再确认写入。"
+      : "请先选择班级后再确认写入。";
+  }
+  if (!input.voiceSessionId.trim()) return "语音会话无效。";
+  const transcript = input.transcript.trim();
+  if (!transcript) return "没有可用的转写文本。";
+  if (transcript.length > MAX_PREPARE_TRANSCRIPT_LENGTH) {
+    return "转写文本过长，请缩短后重试。";
+  }
+  return null;
+}
+
+function localConfirmationDraft(
+  transcript: string,
+  students: Student[],
+): ConfirmationDraft {
+  const candidates: ConfirmationDraft["studentCandidates"] = [];
+  const seen = new Set<string>();
+  for (const student of students) {
+    const hitName = transcript.includes(student.name);
+    const hitAlias = student.aliases.find((alias) => alias && transcript.includes(alias));
+    if (!hitName && !hitAlias) continue;
+    if (seen.has(student.id)) continue;
+    seen.add(student.id);
+    candidates.push({
+      studentId: student.id,
+      name: student.name,
+      confidence: hitName ? 0.95 : 0.85,
+      reason: hitName ? "姓名精确匹配" : `别名匹配：${hitAlias}`,
+    });
+  }
+  const compact = transcript.replace(/\s+/g, " ").trim();
+  const title = !compact ? "学生动态" : compact.length <= 24 ? compact : compact.slice(0, 24);
+  return {
+    intent: candidates.length === 1 ? "create_record" : "clarify",
+    confidence: candidates.length > 0 ? 0.8 : 0.5,
+    normalizedText: transcript,
+    studentCandidates: candidates,
+    recordDraft: {
+      type: "情绪观察",
+      occurredAt: new Date().toISOString(),
+      occurredAtText: null,
+      title,
+      summary: transcript,
+      details: null,
+      teacherAction: null,
+      followUp: null,
+    },
+    reminderDrafts: [],
+    needsClarification: candidates.length !== 1,
+    clarifyingQuestion:
+      candidates.length === 0
+        ? "未能识别学生，请确认是哪个学生。"
+        : candidates.length > 1
+          ? "匹配到多名学生，请确认是哪一位。"
+          : null,
+  };
+}
+
+
 export function HomePage({
   defaultInputMode,
   feedbackMode,
@@ -58,7 +183,6 @@ export function HomePage({
   >([]);
   const [saving, setSaving] = useState(false);
   const [uploadQueueVersion, setUploadQueueVersion] = useState(0);
-  const preparationInFlightRef = useRef(new Set<string>());
   const knownVoiceSessionIdsRef = useRef(new Set<string>());
 
   const addBubble = useCallback((text: string, source: InputMode) => {
@@ -222,76 +346,90 @@ export function HomePage({
     });
   }, [classes.length, classesLoaded, pending, selectedClassId]);
 
-  useEffect(() => {
-    if (
-      !classesLoaded ||
-      !selectedClassId ||
-      !pending ||
-      pending.awaitingClassSelection ||
-      pending.preparing ||
-      pending.draft ||
-      pending.prepareError ||
-      preparationInFlightRef.current.has(pending.voiceSessionId)
-    ) {
-      return;
-    }
+  const pendingSessionId = pending?.voiceSessionId ?? "";
+  const pendingTranscript = pending?.rawTranscript ?? "";
+  const awaitingClass = pending?.awaitingClassSelection ?? false;
 
-    const { rawTranscript, voiceSessionId } = pending;
-    if (textModelMock && !feedbackMode) {
+  useEffect(() => {
+    if (!classesLoaded || !pendingSessionId || awaitingClass) return;
+
+    const paramError = validatePrepareParams({
+      classId: selectedClassId,
+      transcript: pendingTranscript,
+      voiceSessionId: pendingSessionId,
+      classesLoaded,
+      classCount: classes.length,
+    });
+    if (paramError) {
       setPendingConfirmations((current) =>
         current.map((item) =>
-          item.voiceSessionId === voiceSessionId
-            ? {
-                ...item,
-                prepareError: "当前为模拟整理，仅试用反馈模式可用。请手动填写后保存。",
-                preparing: false,
-              }
+          item.voiceSessionId === pendingSessionId
+            ? { ...item, prepareError: paramError, preparing: false }
             : item,
         ),
       );
       return;
     }
 
-    preparationInFlightRef.current.add(voiceSessionId);
-    setPendingConfirmations((current) => {
-      const first = current[0];
-      if (!first || first.voiceSessionId !== voiceSessionId || first.preparing) {
-        return current;
-      }
-      return [{ ...first, preparing: true }, ...current.slice(1)];
-    });
+    if (!pending?.draft) {
+      const local = localConfirmationDraft(pendingTranscript, students);
+      setPendingConfirmations((current) =>
+        current.map((item) =>
+          item.voiceSessionId === pendingSessionId && !item.draft
+            ? {
+                ...item,
+                draft: local,
+                prepareError: null,
+                preparing: !(textModelMock && !feedbackMode),
+              }
+            : item,
+        ),
+      );
+    }
 
-    void (async () => {
-      try {
-        const draft = await api.prepareConfirmation({
-          classId: selectedClassId,
-          voiceSessionId,
-          finalTranscript: rawTranscript,
-        });
+    if (textModelMock && !feedbackMode) return;
+
+    startPrepareJob(
+      pendingSessionId,
+      selectedClassId,
+      pendingTranscript,
+      (draft) => {
         setPendingConfirmations((current) =>
           current.map((item) =>
-            item.voiceSessionId === voiceSessionId
+            item.voiceSessionId === pendingSessionId
               ? { ...item, draft, prepareError: null, preparing: false }
               : item,
           ),
         );
-      } catch (error) {
-        const prepareError =
-          error instanceof ApiClientError
-            ? error.message
-            : "整理失败，请手动填写后保存。";
+      },
+      () => {
         setPendingConfirmations((current) =>
           current.map((item) =>
-            item.voiceSessionId === voiceSessionId
-              ? { ...item, prepareError, preparing: false }
+            item.voiceSessionId === pendingSessionId
+              ? { ...item, preparing: false }
               : item,
           ),
         );
-      } finally {
-        preparationInFlightRef.current.delete(voiceSessionId);
-      }
-    })();
-  }, [classesLoaded, feedbackMode, pending, selectedClassId, textModelMock]);
+      },
+    );
+  }, [
+    awaitingClass,
+    classes.length,
+    classesLoaded,
+    feedbackMode,
+    pending?.draft,
+    pendingSessionId,
+    pendingTranscript,
+    selectedClassId,
+    students,
+    textModelMock,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingSessionId) abortPrepareJobs(pendingSessionId);
+    };
+  }, [pendingSessionId]);
 
   const handleModeChange = (mode: InputMode) => {
     if (mode === inputMode) return;
@@ -299,31 +437,31 @@ export function HomePage({
     recorder.cancel();
     setInputMode(mode);
   };
-
   const handleClassChange = (classId: string) => {
-    if (
-      pending &&
-      (pending.preparing ||
-        saving ||
-        pending.draft ||
-        (selectedClassId !== "" && pending.prepareError !== null))
-    ) {
-      return;
-    }
+    if (saving) return;
+    if (pending) abortPrepareJobs(pending.voiceSessionId);
     setSelectedClassId(classId);
+    setPendingConfirmations((current) => {
+      const first = current[0];
+      if (!first) return current;
+      return [
+        {
+          ...first,
+          draft: null,
+          prepareError: null,
+          preparing: false,
+        },
+        ...current.slice(1),
+      ];
+    });
   };
 
-  const classSelectionLocked = Boolean(
-    pending &&
-      (pending.preparing ||
-        saving ||
-        pending.draft ||
-        (selectedClassId !== "" && pending.prepareError !== null)),
-  );
+  const classSelectionLocked = saving;
 
   const handleSave = async (values: ConfirmationCardValues) => {
     if (!pending) return;
     const savingConfirmation = pending;
+    abortPrepareJobs(savingConfirmation.voiceSessionId);
     setSaving(true);
     try {
       await api.createRecord({
@@ -358,6 +496,7 @@ export function HomePage({
 
   const handleCancel = () => {
     if (!pending || saving) return;
+    abortPrepareJobs(pending.voiceSessionId);
     setPendingConfirmations((current) =>
       current.filter((item) => item.voiceSessionId !== pending.voiceSessionId),
     );
@@ -562,7 +701,7 @@ export function HomePage({
 
       {pending && (
         <ConfirmationCard
-          key={`${pending.voiceSessionId}:${pending.draft ? "ready" : "prep"}:${pending.prepareError ?? ""}`}
+          key={`${pending.voiceSessionId}:${selectedClassId}`}
           classes={classes}
           selectedClassId={selectedClassId}
           students={students}

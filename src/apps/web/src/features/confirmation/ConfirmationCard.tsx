@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type {
   Class,
   ConfirmationDraft,
@@ -21,6 +21,12 @@ export interface ConfirmationCardValues {
   normalizedText: string;
 }
 
+const PLACEHOLDER_TITLES: Record<string, true> = {
+  自动生成: true,
+  语音记录: true,
+  标题: true,
+};
+
 function toDatetimeLocal(iso: string | null | undefined): string {
   if (!iso) return "";
   const d = new Date(iso);
@@ -33,7 +39,22 @@ function fromDatetimeLocal(value: string): string {
   return new Date(value).toISOString();
 }
 
-function initialStudentId(draft: ConfirmationDraft | null): string {
+function titleFromText(text: string): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (!compact) return "学生动态";
+  return compact.length <= 24 ? compact : compact.slice(0, 24);
+}
+
+function resolveTitle(draft: ConfirmationDraft | null, summary: string): string {
+  const drafted = draft?.recordDraft?.title?.trim() ?? "";
+  if (drafted && PLACEHOLDER_TITLES[drafted] !== true) return drafted;
+  return titleFromText(summary);
+}
+
+function initialStudentId(
+  draft: ConfirmationDraft | null,
+  students: Student[],
+): string {
   if (
     draft &&
     !draft.needsClarification &&
@@ -41,6 +62,7 @@ function initialStudentId(draft: ConfirmationDraft | null): string {
   ) {
     return draft.studentCandidates[0]?.studentId ?? "";
   }
+  if (students.length === 1) return students[0]?.id ?? "";
   return "";
 }
 
@@ -71,61 +93,69 @@ export function ConfirmationCard({
   onSave: (values: ConfirmationCardValues) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [studentId, setStudentId] = useState(() => initialStudentId(draft));
+  const [studentId, setStudentId] = useState(() =>
+    initialStudentId(draft, students),
+  );
   const [type, setType] = useState<RecordType>(
-    draft?.recordDraft?.type ?? "正向表现",
+    draft?.recordDraft?.type ?? "情绪观察",
   );
-  const [occurredAt, setOccurredAt] = useState(
-    toDatetimeLocal(draft?.recordDraft?.occurredAt),
-  );
-  const [title, setTitle] = useState(draft?.recordDraft?.title ?? "");
   const [summary, setSummary] = useState(
     draft?.recordDraft?.summary ?? rawTranscript,
   );
-  const [details, setDetails] = useState(draft?.recordDraft?.details ?? "");
-  const [involvedPeople, setInvolvedPeople] = useState("");
-  const [teacherAction, setTeacherAction] = useState(
-    draft?.recordDraft?.teacherAction ?? "",
-  );
-  const [followUp, setFollowUp] = useState(draft?.recordDraft?.followUp ?? "");
-  const [normalizedText, setNormalizedText] = useState(
-    draft?.normalizedText ?? rawTranscript,
-  );
+  const [studentTouched, setStudentTouched] = useState(false);
+  const [typeTouched, setTypeTouched] = useState(false);
+  const [summaryTouched, setSummaryTouched] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const [error, setError] = useState("");
 
-  const classLocked = preparing || saving || Boolean(draft);
+  useEffect(() => {
+    if (!draft) return;
+    if (!studentTouched) {
+      const next = initialStudentId(draft, students);
+      if (next) setStudentId(next);
+    }
+    if (!typeTouched && draft.recordDraft?.type) setType(draft.recordDraft.type);
+    if (!summaryTouched && draft.recordDraft?.summary) {
+      setSummary(draft.recordDraft.summary);
+    }
+  }, [draft, studentTouched, students, summaryTouched, typeTouched]);
+
+  useEffect(() => {
+    if (studentTouched || studentId || students.length !== 1) return;
+    setStudentId(students[0]!.id);
+  }, [studentId, studentTouched, students]);
+
+  const classLocked = saving;
+  const autoTitle = resolveTitle(draft, summary);
+  const showAutoTitle =
+    Boolean(draft?.recordDraft?.title) &&
+    PLACEHOLDER_TITLES[draft?.recordDraft?.title?.trim() ?? ""] !== true;
 
   const canSubmit = useMemo(
-    () =>
-      !preparing &&
-      !saving &&
-      studentId !== "" &&
-      title.trim() !== "" &&
-      summary.trim() !== "" &&
-      occurredAt !== "",
-    [preparing, saving, studentId, title, summary, occurredAt],
+    () => !saving && studentId !== "" && summary.trim() !== "",
+    [saving, studentId, summary],
   );
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canSubmit) return;
     setError("");
+    const occurredAt =
+      toDatetimeLocal(draft?.recordDraft?.occurredAt) ||
+      toDatetimeLocal(new Date().toISOString());
     try {
       await onSave({
         studentId,
         type,
         occurredAt: fromDatetimeLocal(occurredAt),
-        title: title.trim(),
+        title: autoTitle,
         summary: summary.trim(),
-        details: details.trim(),
-        involvedPeople: involvedPeople
-          .split(/[、,，]/)
-          .map((item) => item.trim())
-          .filter(Boolean),
-        teacherAction: teacherAction.trim(),
-        followUp: followUp.trim(),
-        normalizedText: normalizedText.trim() || rawTranscript,
+        details: draft?.recordDraft?.details?.trim() ?? "",
+        involvedPeople: [],
+        teacherAction: draft?.recordDraft?.teacherAction?.trim() ?? "",
+        followUp: draft?.recordDraft?.followUp?.trim() ?? "",
+        normalizedText:
+          draft?.normalizedText?.trim() || summary.trim() || rawTranscript,
       });
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "保存失败。");
@@ -180,9 +210,6 @@ export function ConfirmationCard({
             </label>
           )}
 
-          {preparing && (
-            <div className="confirmation-card__status">正在准备确认...</div>
-          )}
 
           {prepareError && (
             <div className="form-error" role="alert">
@@ -209,8 +236,11 @@ export function ConfirmationCard({
               </span>
               <select
                 value={studentId}
-                onChange={(event) => setStudentId(event.target.value)}
-                disabled={preparing || students.length === 0}
+                onChange={(event) => {
+                  setStudentTouched(true);
+                  setStudentId(event.target.value);
+                }}
+                disabled={saving || students.length === 0}
               >
                 <option value="">请选择学生</option>
                 {students.map((student) => (
@@ -221,14 +251,17 @@ export function ConfirmationCard({
               </select>
             </label>
 
-            <label className="field">
+            <label className="field field--wide">
               <span>
                 类型 <span className="field__required">*</span>
               </span>
               <select
                 value={type}
-                onChange={(event) => setType(event.target.value as RecordType)}
-                disabled={preparing}
+                onChange={(event) => {
+                  setTypeTouched(true);
+                  setType(event.target.value as RecordType);
+                }}
+                disabled={saving}
               >
                 {RECORD_TYPES.map((item) => (
                   <option key={item} value={item}>
@@ -237,90 +270,27 @@ export function ConfirmationCard({
                 ))}
               </select>
             </label>
-
-            <label className="field">
-              <span>
-                发生时间 <span className="field__required">*</span>
-              </span>
-              <input
-                type="datetime-local"
-                value={occurredAt}
-                onChange={(event) => setOccurredAt(event.target.value)}
-                disabled={preparing}
-                required
-              />
-            </label>
-
-            <label className="field field--wide">
-              <span>
-                标题 <span className="field__required">*</span>
-              </span>
-              <input
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                disabled={preparing}
-                required
-              />
-            </label>
+            {(preparing || showAutoTitle) && (
+              <p className="confirmation-card__auto-title">
+                {showAutoTitle
+                  ? `标题将保存为「${autoTitle}」`
+                  : "标题整理中"}
+              </p>
+            )}
 
             <label className="field field--wide">
               <span>
                 摘要 <span className="field__required">*</span>
               </span>
               <textarea
-                rows={3}
+                rows={4}
                 value={summary}
-                onChange={(event) => setSummary(event.target.value)}
-                disabled={preparing}
+                onChange={(event) => {
+                  setSummaryTouched(true);
+                  setSummary(event.target.value);
+                }}
+                disabled={saving}
                 required
-              />
-            </label>
-
-            <label className="field field--wide">
-              <span>详情</span>
-              <textarea
-                rows={3}
-                value={details}
-                onChange={(event) => setDetails(event.target.value)}
-                disabled={preparing}
-              />
-            </label>
-
-            <label className="field field--wide">
-              <span>涉及人员</span>
-              <input
-                value={involvedPeople}
-                onChange={(event) => setInvolvedPeople(event.target.value)}
-                disabled={preparing}
-                placeholder="多人用逗号分隔"
-              />
-            </label>
-
-            <label className="field">
-              <span>教师行动</span>
-              <input
-                value={teacherAction}
-                onChange={(event) => setTeacherAction(event.target.value)}
-                disabled={preparing}
-              />
-            </label>
-
-            <label className="field">
-              <span>跟进</span>
-              <input
-                value={followUp}
-                onChange={(event) => setFollowUp(event.target.value)}
-                disabled={preparing}
-              />
-            </label>
-
-            <label className="field field--wide">
-              <span>整理后文本</span>
-              <textarea
-                rows={2}
-                value={normalizedText}
-                onChange={(event) => setNormalizedText(event.target.value)}
-                disabled={preparing}
               />
             </label>
           </div>
