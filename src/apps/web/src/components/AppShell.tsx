@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import "./AppShell.css";
 
-export type AppPage = "home" | "students" | "settings";
+export type AppPage = "home" | "admin" | "students" | "settings";
 
 const navigation: Array<{
   id: AppPage;

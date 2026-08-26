@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Student } from "@bzr/shared";
 import { AppShell, type AppPage } from "../components/AppShell";
+import { AdminPage } from "../features/admin/AdminPage";
 import { LoginScreen } from "../components/LoginScreen";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { StudentManagementPage } from "../features/students/StudentManagementPage";
@@ -27,7 +28,7 @@ type AuthState =
 
 export function App() {
   const [auth, setAuth] = useState<AuthState>({ status: "checking" });
-  const [page, setPage] = useState<AppPage>("home");
+  const [page, setPage] = useState<AppPage>(() => pageFromPath(window.location.pathname));
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [defaultInputMode, setDefaultInputMode] = useState<InputMode>(() =>
     getDefaultInputMode(),
@@ -56,6 +57,12 @@ export function App() {
   useEffect(() => {
     void checkSession();
   }, [checkSession]);
+
+  useEffect(() => {
+    const handlePopState = () => setPage(pageFromPath(window.location.pathname));
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   // 已登录状态下业务请求 401（会话过期）→ 切到 expired（保留 AppShell 挂载，覆盖登录层）
   useEffect(() => {
@@ -135,23 +142,35 @@ export function App() {
         onNavigate={(next) => {
           setPage(next);
           setSelectedStudent(null);
+          const nextPath = pathFromPage(next);
+          if (window.location.pathname !== nextPath) {
+            window.history.pushState({}, "", nextPath);
+          }
         }}
         onLogout={async () => {
           try {
             await api.logout();
           } finally {
             setPage("home");
+            if (window.location.pathname !== "/") {
+              window.history.pushState({}, "", "/");
+            }
             setAuth({ status: "signedOut" });
           }
         }}
       >
+        {page === "admin" && (
+          <AdminPage
+            onOpenStudents={() => navigateTo("students", setPage, setSelectedStudent)}
+          />
+        )}
         {page === "home" && (
           <HomePage
             defaultInputMode={defaultInputMode}
             feedbackMode={feedbackMode}
             asrMock={health?.asr === "mock"}
             textModelMock={health?.textModel === "mock"}
-            onOpenStudents={() => setPage("students")}
+            onOpenStudents={() => navigateTo("students", setPage, setSelectedStudent)}
           />
         )}
         {page === "students" &&
@@ -190,6 +209,34 @@ export function App() {
       )}
     </>
   );
+}
+
+function pageFromPath(pathname: string): AppPage {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  if (path === "/admin") return "admin";
+  if (path === "/students") return "students";
+  if (path === "/settings") return "settings";
+  return "home";
+}
+
+function pathFromPage(page: AppPage): string {
+  if (page === "admin") return "/admin";
+  if (page === "students") return "/students";
+  if (page === "settings") return "/settings";
+  return "/";
+}
+
+function navigateTo(
+  next: AppPage,
+  setPage: (page: AppPage) => void,
+  setSelectedStudent: (student: Student | null) => void,
+) {
+  setPage(next);
+  setSelectedStudent(null);
+  const nextPath = pathFromPage(next);
+  if (window.location.pathname !== nextPath) {
+    window.history.pushState({}, "", nextPath);
+  }
 }
 
 function StatusScreen({

@@ -48,3 +48,24 @@ export function createClass(
     db.prepare("SELECT * FROM classes WHERE id = ?").get(id) as ClassRow,
   );
 }
+
+export function deleteClass(id: string): { success: boolean; reason?: string } {
+  const db = getDb();
+  const existing = db.prepare("SELECT id FROM classes WHERE id = ?").get(id) as
+    | { id: string }
+    | undefined;
+  if (!existing) return { success: false };
+
+  const students = db
+    .prepare("SELECT COUNT(*) AS count FROM students WHERE class_id = ?")
+    .get(id) as { count: number };
+  if (students.count > 0) {
+    return {
+      success: false,
+      reason: `该班级还有 ${students.count} 名学生，无法删除。请先处理学生数据。`,
+    };
+  }
+
+  const changes = db.prepare("DELETE FROM classes WHERE id = ?").run(id).changes;
+  return { success: changes > 0 };
+}
