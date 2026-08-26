@@ -28,8 +28,26 @@ import {
 import { DELETED_RECORD_SOURCE } from "../records/service.js";
 import { getVoiceSession } from "../voice/service.js";
 
-const AI_GENERATION_TIMEOUT_MS = 10_000;
+const AI_GENERATION_TIMEOUT_MS = 20_000;
 const MAX_TRANSCRIPT_LENGTH = 4000;
+const MODEL_OUTPUT_ALLOW = new Set([
+  "intent",
+  "confidence",
+  "normalizedText",
+  "recordDraft",
+  "needsClarification",
+  "clarifyingQuestion",
+]);
+const RECORD_DRAFT_ALLOW = new Set([
+  "type",
+  "occurredAt",
+  "occurredAtText",
+  "title",
+  "summary",
+  "details",
+  "teacherAction",
+  "followUp",
+]);
 
 export class AiServiceError extends Error {
   constructor(
@@ -158,9 +176,12 @@ function buildSystemPrompt(): string {
     "你是班主任记录整理助手。",
     "仅根据提供的转写文本和当前班级学生姓名/别名整理一条记录草稿。",
     "只允许 intent 为 create_record 或 clarify。",
-    "不要编造学生 ID，不要输出未知字段。",
+    "不要编造学生 ID。",
     "发生时间不确定时 occurredAt 必须为 null。",
-    "只返回 JSON 对象。",
+    "只返回 JSON 对象，字段必须恰好为：intent, confidence, normalizedText, recordDraft, needsClarification, clarifyingQuestion。",
+    "recordDraft 字段必须恰好为：type, occurredAt, occurredAtText, title, summary, details, teacherAction, followUp。",
+    "type 只能是：情绪观察、课堂状态、学习情况、同伴关系、纪律事件、正向表现、家校沟通、谈话记录、重要背景、跟进提醒。",
+    "示例：{\"intent\":\"create_record\",\"confidence\":0.8,\"normalizedText\":\"……\",\"recordDraft\":{\"type\":\"正向表现\",\"occurredAt\":null,\"occurredAtText\":null,\"title\":\"……\",\"summary\":\"……\",\"details\":null,\"teacherAction\":null,\"followUp\":null},\"needsClarification\":false,\"clarifyingQuestion\":null}",
   ].join("");
 }
 
@@ -204,12 +225,32 @@ function buildRepairPrompt(raw: string, originalUserMessage: string): string {
   ].join("\n");
 }
 
+function pickAllowed(value: Record<string, unknown>, allowed: Set<string>): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  for (const key of allowed) {
+    if (key in value) picked[key] = value[key];
+  }
+  return picked;
+}
+
+function sanitizeModelOutput(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const picked = pickAllowed(value, MODEL_OUTPUT_ALLOW);
+  if (picked.recordDraft && typeof picked.recordDraft === "object" && !Array.isArray(picked.recordDraft)) {
+    picked.recordDraft = pickAllowed(picked.recordDraft, RECORD_DRAFT_ALLOW);
+  }
+  return picked;
+}
+
 function parseModelJson(raw: string) {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new AiServiceError("AI_INVALID_JSON", "整理结果不是合法 JSON。");
+    parsed = sanitizeModelOutput(JSON.parse(raw));
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new AiServiceError("AI_INVALID_JSON", "整理结果不是合法 JSON。");
+    }
+    throw error;
   }
   try {
     return parseModelConfirmationOutput(parsed);

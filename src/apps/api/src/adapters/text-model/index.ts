@@ -253,7 +253,7 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
         ],
         temperature: input.temperature ?? 0.2,
       }),
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(25_000),
     });
     if (!response.ok) {
       throw new Error("文本模型请求失败。");
