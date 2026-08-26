@@ -61,4 +61,33 @@ describe("Doubao text model adapter", () => {
       (error: unknown) => error instanceof Error && error.message === "文本模型请求失败。" && !error.message.includes(secret),
     );
   });
+
+  test("Mock 在调用前 abort 时失败", async () => {
+    const adapter = new MockTextModelAdapter();
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () => adapter.complete({ systemPrompt: "s", userMessage: "u", signal: controller.signal }),
+      (error: unknown) => error instanceof Error && error.name === "AbortError",
+    );
+  });
+
+  test("Doubao 把同一 signal 传给 fetch", async () => {
+    const controller = new AbortController();
+    let seen: AbortSignal | undefined;
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async (_url, init) => {
+        seen = init?.signal as AbortSignal;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "{\"ok\":true}" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    await adapter.complete({ systemPrompt: "s", userMessage: "u", signal: controller.signal });
+    assert.equal(seen, controller.signal);
+  });
 });

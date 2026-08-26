@@ -187,7 +187,14 @@ export interface RecordCitation {
   recordId: string;
   occurredAt: string;
   type: RecordType;
-  title?: string;
+  sourceText: string;
+}
+
+export interface AiContextMeta {
+  matchedRecordCount: number;
+  usedRecordCount: number;
+  recordsTruncated: boolean;
+  textFieldsTruncated: boolean;
 }
 
 export interface CitedText {
@@ -201,6 +208,7 @@ export interface StudentSituationResult {
   possibleClues: CitedText[];
   pendingConfirmations: CitedText[];
   insufficientData: boolean;
+  context: AiContextMeta;
   reviewPrompt: string;
 }
 
@@ -211,10 +219,37 @@ export interface TalkCardResult {
   pendingConfirmations: CitedText[];
   suggestedQuestions: string[];
   citations: RecordCitation[];
+  context: AiContextMeta;
   reviewPrompt: string;
 }
 
 export interface ParentMessageResult {
+  studentId: string;
+  draft: string;
+  citations: RecordCitation[];
+  context: AiContextMeta;
+  reviewPrompt: string;
+}
+
+export interface ModelStudentSituationOutput {
+  studentId: string;
+  facts: CitedText[];
+  possibleClues: CitedText[];
+  pendingConfirmations: CitedText[];
+  reviewPrompt: string;
+}
+
+export interface ModelTalkCardOutput {
+  studentId: string;
+  recentFacts: CitedText[];
+  actionsTaken: CitedText[];
+  pendingConfirmations: CitedText[];
+  suggestedQuestions: string[];
+  citations: RecordCitation[];
+  reviewPrompt: string;
+}
+
+export interface ModelParentMessageOutput {
   studentId: string;
   draft: string;
   citations: RecordCitation[];

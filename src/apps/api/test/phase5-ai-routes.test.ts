@@ -50,12 +50,15 @@ describe("Phase 5 AI production routes", () => {
     const query = await app!.inject({ method: "POST", url: "/api/ai/query-student", headers, payload: { studentId: student.id, timeRange: range } });
     assert.equal(query.statusCode, 200);
     assert.equal(query.json().data.facts[0].citations[0].recordId, record.id);
+    assert.equal(query.json().data.facts[0].citations[0].sourceText, record.summary);
+    assert.equal(query.json().data.context.usedRecordCount, 1);
     const card = await app!.inject({ method: "POST", url: "/api/ai/generate-talk-card", headers, payload: { studentId: student.id, timeRange: range, recordIds: [record.id] } });
     assert.equal(card.statusCode, 200);
     assert.equal(card.json().data.reviewPrompt, "内容仅供老师复核，不替代事实记录或专业判断。");
     const message = await app!.inject({ method: "POST", url: "/api/ai/generate-parent-message", headers, payload: { studentId: student.id, timeRange: range, recordId: record.id } });
     assert.equal(message.statusCode, 200);
     assert.equal(message.json().data.reviewPrompt, "发送前请老师复核");
+    assert.equal(message.json().data.citations[0].sourceText, record.summary);
     const sendRoute = await app!.inject({ method: "POST", url: "/api/messages/send", headers, payload: {} });
     assert.equal(sendRoute.statusCode, 404);
   });
@@ -82,6 +85,7 @@ describe("Phase 5 AI production routes", () => {
     assert.equal(response.statusCode, 200);
     assert.equal(response.json().data.insufficientData, true);
     assert.deepEqual(response.json().data.facts, []);
+    assert.deepEqual(response.json().data.context, { matchedRecordCount: 0, usedRecordCount: 0, recordsTruncated: false, textFieldsTruncated: false });
     assert.equal(response.json().data.reviewPrompt, "内容仅供老师复核，不替代事实记录或专业判断。");
     for (const [url, payload] of [
       ["/api/ai/query-student", { studentId: student.id }],

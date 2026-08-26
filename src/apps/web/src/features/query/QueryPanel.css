@@ -18,6 +18,8 @@
 .query-draft-button { margin: 5px 5px 5px 0; }
 .query-result textarea { display: block; width: 100%; margin-top: 10px; resize: vertical; }
 .query-copy-status { margin-left: 8px; color: var(--color-text-secondary); font-size: 12px; }
+.query-truncate { margin: 8px 0; color: var(--color-text-secondary); font-size: 12px; }
+.query-source-text { display: inline; overflow-wrap: anywhere; }
 @media (max-width: 620px) { .query-panel { padding: 14px; } .query-panel > header { display: block; } .query-panel__notice { margin-top: 8px; text-align: left; } }
 .query-citation-detail { margin: 10px 0; padding: 10px 12px; background: var(--color-surface-muted); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
 .query-citation-detail p { margin: 4px 0; line-height: 1.5; }

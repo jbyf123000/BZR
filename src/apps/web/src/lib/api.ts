@@ -27,6 +27,7 @@ export class ApiClientError extends Error {
     message: string,
     readonly status: number,
     readonly code?: string,
+    readonly details?: unknown,
   ) {
     super(message);
     this.name = "ApiClientError";
@@ -66,6 +67,7 @@ async function request<T>(
       json.error?.message ?? "请求失败",
       res.status,
       json.error?.code,
+      json.error?.details,
     );
   }
   return json.data;

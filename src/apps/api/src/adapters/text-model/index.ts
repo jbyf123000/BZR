@@ -5,6 +5,7 @@ export interface TextModelAdapter {
     temperature?: number;
     maxTokens?: number;
     task?: string;
+    signal?: AbortSignal;
   }): Promise<string>;
 }
 export class MockTextModelAdapter implements TextModelAdapter {
@@ -14,7 +15,11 @@ export class MockTextModelAdapter implements TextModelAdapter {
     temperature?: number;
     maxTokens?: number;
     task?: string;
+    signal?: AbortSignal;
   }): Promise<string> {
+    if (input.signal?.aborted) {
+      throw input.signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+    }
     const message = input.userMessage;
     const isRepair = message.includes("请仅返回修复后的合法 JSON");
     const task = input.task ?? message.match(/PHASE5_TASK:([a-z_]+)/)?.[1];
@@ -106,36 +111,40 @@ export class MockTextModelAdapter implements TextModelAdapter {
     const context = parsePhase5Context(message);
     if (message.includes("__FORCE_INVALID_JSON__")) return "not-json";
     if (message.includes("__FORCE_INVALID_SCHEMA__")) return JSON.stringify({ studentId: context.studentId });
+    const sourceText = (record: Phase5MockRecord) => record.summary.trim() ? record.summary : record.title;
     const citation = (record: Phase5MockRecord) => ({
       recordId: record.id,
       occurredAt: record.occurredAt,
       type: record.type,
-      title: record.title,
+      sourceText: sourceText(record),
     });
-    const cited = (record: Phase5MockRecord, text: string) => ({
-      text,
+    const cited = (record: Phase5MockRecord) => ({
+      text: sourceText(record),
       citations: [citation(record)],
     });
+    const citedRecords = (records: Phase5MockRecord[]) => [...new Map(
+      records.map((record) => {
+        const value = citation(record);
+        return [JSON.stringify(value), value];
+      }),
+    ).values()];
     if (task === "student_situation") {
       return JSON.stringify({
         studentId: context.studentId,
-        facts: context.records.map((record) => cited(record, `${record.type}：${record.summary}`)),
+        facts: context.records.map(cited),
         possibleClues: [],
         pendingConfirmations: [],
-        insufficientData: context.records.length === 0,
         reviewPrompt: "内容仅供老师复核，不替代事实记录或专业判断。",
       });
     }
     if (task === "talk_card") {
       return JSON.stringify({
         studentId: context.studentId,
-        recentFacts: context.records.map((record) => cited(record, `${record.type}：${record.summary}`)),
-        actionsTaken: context.records
-          .filter((record) => record.teacherAction)
-          .map((record) => cited(record, `已采取行动：${record.teacherAction}`)),
+        recentFacts: context.records.map(cited),
+        actionsTaken: [],
         pendingConfirmations: [],
         suggestedQuestions: ["这段时间最希望老师先了解哪件事？"],
-        citations: context.records.map(citation),
+        citations: citedRecords(context.records),
         reviewPrompt: "内容仅供老师复核，不替代事实记录或专业判断。",
       });
     }
@@ -143,7 +152,7 @@ export class MockTextModelAdapter implements TextModelAdapter {
       const record = context.records[0];
       return JSON.stringify({
         studentId: context.studentId,
-        draft: `家长您好，今天记录到${record.type}：${record.summary}。想和您同步这一情况，也请您在方便时告诉我们孩子近期的感受，谢谢。`,
+        draft: `家长您好，今天老师记录到：“${sourceText(record)}”。想与您同步这一情况；如方便，请告知孩子近期感受。谢谢。`,
         citations: [citation(record)],
         reviewPrompt: "发送前请老师复核",
       });
@@ -241,6 +250,7 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
     temperature?: number;
     maxTokens?: number;
     task?: string;
+    signal?: AbortSignal;
   }): Promise<string> {
     const fetchImpl = this.deps.fetchImpl ?? fetch;
     const response = await fetchImpl(resolveChatCompletionsUrl(this.deps.endpoint), {
@@ -258,7 +268,7 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
         temperature: input.temperature ?? 0.2,
         response_format: { type: "json_object" },
       }),
-      signal: AbortSignal.timeout(25_000),
+      signal: input.signal,
     });
     if (!response.ok) {
       throw new Error("文本模型请求失败。");

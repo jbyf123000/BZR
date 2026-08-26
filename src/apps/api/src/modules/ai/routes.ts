@@ -17,7 +17,8 @@ import {
 
 function phase5Error(error: unknown) {
   if (!(error instanceof AiServiceError)) return fail("AI_GENERATION_FAILED", "生成服务暂时不可用。");
-  return fail(error.code, error.message);
+  const details = error.diagnosticCategory ? { category: error.diagnosticCategory } : undefined;
+  return fail(error.code, error.message, details);
 }
 
 export async function aiRoutes(app: FastifyInstance) {

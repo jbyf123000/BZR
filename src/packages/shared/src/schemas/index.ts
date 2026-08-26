@@ -10,10 +10,14 @@ import type {
   RecordTimeRange,
   RecordTimelineQuery,
   RecordCitation,
+  AiContextMeta,
   CitedText,
   StudentSituationResult,
   TalkCardResult,
   ParentMessageResult,
+  ModelStudentSituationOutput,
+  ModelTalkCardOutput,
+  ModelParentMessageOutput,
   StudentSituationRequest,
   TalkCardRequest,
   ParentMessageRequest,
@@ -126,12 +130,21 @@ export function isVoiceSessionStatus(
 
 export class SchemaValidationError extends Error {
   readonly code = "AI_SCHEMA_VALIDATION_FAILED" as const;
+  readonly reason: SchemaValidationReason;
 
-  constructor(message: string) {
+  constructor(message: string, reason: SchemaValidationReason = "invalid_type") {
     super(message);
     this.name = "SchemaValidationError";
+    this.reason = reason;
   }
 }
+
+export type SchemaValidationReason =
+  | "missing_field"
+  | "unknown_field"
+  | "invalid_type"
+  | "invalid_value"
+  | "invalid_source_text";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -144,7 +157,7 @@ function assertNoUnknownKeys(
 ): void {
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) {
-      throw new SchemaValidationError(`${label} 包含未知字段。`);
+      throw new SchemaValidationError(`${label} 包含未知字段。`, "unknown_field");
     }
   }
 }
@@ -161,8 +174,11 @@ function parseNullableString(
 }
 
 function parseRequiredString(value: unknown, label: string): string {
+  if (value === undefined) {
+    throw new SchemaValidationError(`${label} 不能缺失。`, "missing_field");
+  }
   if (typeof value !== "string") {
-    throw new SchemaValidationError(`${label} 必须是字符串。`);
+    throw new SchemaValidationError(`${label} 必须是字符串。`, "invalid_type");
   }
   return value;
 }
@@ -351,7 +367,7 @@ const RECORD_TIMELINE_QUERY_KEYS = new Set([
   "limit",
   "cursor",
 ]);
-const RECORD_CITATION_KEYS = new Set(["recordId", "occurredAt", "type", "title"]);
+const RECORD_CITATION_KEYS = new Set(["recordId", "occurredAt", "type", "sourceText"]);
 const CITED_TEXT_KEYS = new Set(["text", "citations"]);
 const SITUATION_RESULT_KEYS = new Set([
   "studentId",
@@ -359,6 +375,7 @@ const SITUATION_RESULT_KEYS = new Set([
   "possibleClues",
   "pendingConfirmations",
   "insufficientData",
+  "context",
   "reviewPrompt",
 ]);
 const TALK_CARD_RESULT_KEYS = new Set([
@@ -368,9 +385,39 @@ const TALK_CARD_RESULT_KEYS = new Set([
   "pendingConfirmations",
   "suggestedQuestions",
   "citations",
+  "context",
   "reviewPrompt",
 ]);
 const PARENT_MESSAGE_RESULT_KEYS = new Set([
+  "studentId",
+  "draft",
+  "citations",
+  "context",
+  "reviewPrompt",
+]);
+const AI_CONTEXT_META_KEYS = new Set([
+  "matchedRecordCount",
+  "usedRecordCount",
+  "recordsTruncated",
+  "textFieldsTruncated",
+]);
+const MODEL_SITUATION_OUTPUT_KEYS = new Set([
+  "studentId",
+  "facts",
+  "possibleClues",
+  "pendingConfirmations",
+  "reviewPrompt",
+]);
+const MODEL_TALK_CARD_OUTPUT_KEYS = new Set([
+  "studentId",
+  "recentFacts",
+  "actionsTaken",
+  "pendingConfirmations",
+  "suggestedQuestions",
+  "citations",
+  "reviewPrompt",
+]);
+const MODEL_PARENT_MESSAGE_OUTPUT_KEYS = new Set([
   "studentId",
   "draft",
   "citations",
@@ -457,13 +504,20 @@ export function parseRecordCitation(value: unknown): RecordCitation {
   if (!isPlainObject(value)) throw new SchemaValidationError("引用必须是对象。");
   assertNoUnknownKeys(value, RECORD_CITATION_KEYS, "引用");
   const recordId = parseRequiredString(value.recordId, "citation.recordId").trim();
+  if (!recordId) {
+    throw new SchemaValidationError("citation.recordId 不能为空。", "invalid_value");
+  }
   const occurredAt = parseStrictIsoDate(value.occurredAt, "citation.occurredAt");
   if (!isRecordType(value.type)) throw new SchemaValidationError("citation.type 无效。");
+  const sourceText = parseRequiredString(value.sourceText, "citation.sourceText");
+  if (!sourceText.trim()) {
+    throw new SchemaValidationError("citation.sourceText 不能为空。", "invalid_source_text");
+  }
   return {
     recordId,
     occurredAt,
     type: value.type,
-    ...(value.title === undefined ? {} : { title: parseRequiredString(value.title, "citation.title") }),
+    sourceText,
   };
 }
 
@@ -472,58 +526,152 @@ export function parseCitedText(value: unknown): CitedText {
   assertNoUnknownKeys(value, CITED_TEXT_KEYS, "引用文本");
   const text = parseRequiredString(value.text, "text").trim();
   if (!text) throw new SchemaValidationError("引用文本不能为空。");
-  if (!Array.isArray(value.citations) || value.citations.length === 0) {
-    throw new SchemaValidationError("事实性文本必须包含引用。");
+  if (!Array.isArray(value.citations) || value.citations.length !== 1) {
+    throw new SchemaValidationError("事实性文本必须恰有一个引用。", "invalid_value");
   }
   return { text, citations: value.citations.map(parseRecordCitation) };
+}
+
+function parseRequiredArray(value: unknown, label: string): unknown[] {
+  if (value === undefined) {
+    throw new SchemaValidationError(`${label} 不能缺失。`, "missing_field");
+  }
+  if (!Array.isArray(value)) {
+    throw new SchemaValidationError(`${label} 必须是数组。`, "invalid_type");
+  }
+  return value;
+}
+
+function parseExactReviewPrompt(
+  value: unknown,
+  expected: string,
+): string {
+  const reviewPrompt = parseRequiredString(value, "reviewPrompt");
+  if (reviewPrompt !== expected) {
+    throw new SchemaValidationError("reviewPrompt 必须与固定复核提示完全一致。", "invalid_value");
+  }
+  return reviewPrompt;
+}
+
+function parseAiContextMeta(value: unknown): AiContextMeta {
+  if (value === undefined) {
+    throw new SchemaValidationError("context 不能缺失。", "missing_field");
+  }
+  if (!isPlainObject(value)) {
+    throw new SchemaValidationError("context 必须是对象。", "invalid_type");
+  }
+  assertNoUnknownKeys(value, AI_CONTEXT_META_KEYS, "context");
+  const matchedRecordCount = value.matchedRecordCount;
+  const usedRecordCount = value.usedRecordCount;
+  if (matchedRecordCount === undefined || usedRecordCount === undefined) {
+    throw new SchemaValidationError("context 记录计数不能缺失。", "missing_field");
+  }
+  if (typeof matchedRecordCount !== "number" || !Number.isInteger(matchedRecordCount) || matchedRecordCount < 0) {
+    throw new SchemaValidationError("context.matchedRecordCount 必须是非负整数。", "invalid_value");
+  }
+  if (typeof usedRecordCount !== "number" || !Number.isInteger(usedRecordCount) || usedRecordCount < 0) {
+    throw new SchemaValidationError("context.usedRecordCount 必须是非负整数。", "invalid_value");
+  }
+  if (usedRecordCount > matchedRecordCount) {
+    throw new SchemaValidationError("context.usedRecordCount 不能超过 matchedRecordCount。", "invalid_value");
+  }
+  if (value.recordsTruncated === undefined || value.textFieldsTruncated === undefined) {
+    throw new SchemaValidationError("context 截断字段不能缺失。", "missing_field");
+  }
+  if (typeof value.recordsTruncated !== "boolean" || typeof value.textFieldsTruncated !== "boolean") {
+    throw new SchemaValidationError("context 截断字段必须是布尔值。", "invalid_type");
+  }
+  if (value.recordsTruncated !== (matchedRecordCount > usedRecordCount)) {
+    throw new SchemaValidationError("context.recordsTruncated 与记录计数不一致。", "invalid_value");
+  }
+  return {
+    matchedRecordCount,
+    usedRecordCount,
+    recordsTruncated: value.recordsTruncated,
+    textFieldsTruncated: value.textFieldsTruncated,
+  };
+}
+
+function parseSituationFields(value: Record<string, unknown>): Pick<ModelStudentSituationOutput, "studentId" | "facts" | "possibleClues" | "pendingConfirmations" | "reviewPrompt"> {
+  return {
+    studentId: parseNonEmptyString(value.studentId, "studentId"),
+    facts: parseRequiredArray(value.facts, "facts").map(parseCitedText),
+    possibleClues: parseRequiredArray(value.possibleClues, "possibleClues").map(parseCitedText),
+    pendingConfirmations: parseRequiredArray(value.pendingConfirmations, "pendingConfirmations").map(parseCitedText),
+    reviewPrompt: parseExactReviewPrompt(value.reviewPrompt, PHASE5_REVIEW_PROMPT),
+  };
+}
+
+function parseTalkCardFields(value: Record<string, unknown>): ModelTalkCardOutput {
+  return {
+    studentId: parseNonEmptyString(value.studentId, "studentId"),
+    recentFacts: parseRequiredArray(value.recentFacts, "recentFacts").map(parseCitedText),
+    actionsTaken: parseRequiredArray(value.actionsTaken, "actionsTaken").map(parseCitedText),
+    pendingConfirmations: parseRequiredArray(value.pendingConfirmations, "pendingConfirmations").map(parseCitedText),
+    suggestedQuestions: parseRequiredArray(value.suggestedQuestions, "suggestedQuestions").map((item) => parseRequiredString(item, "suggestedQuestions")),
+    citations: parseRequiredArray(value.citations, "citations").map(parseRecordCitation),
+    reviewPrompt: parseExactReviewPrompt(value.reviewPrompt, PHASE5_REVIEW_PROMPT),
+  };
+}
+
+function parseParentMessageFields(value: Record<string, unknown>): ModelParentMessageOutput {
+  const citations = parseRequiredArray(value.citations, "citations").map(parseRecordCitation);
+  if (citations.length !== 1) {
+    throw new SchemaValidationError("家校沟通草稿必须恰有一个引用。", "invalid_value");
+  }
+  return {
+    studentId: parseNonEmptyString(value.studentId, "studentId"),
+    draft: parseNonBlankStringPreservingWhitespace(value.draft, "draft"),
+    citations,
+    reviewPrompt: parseExactReviewPrompt(value.reviewPrompt, PARENT_MESSAGE_REVIEW_PROMPT),
+  };
 }
 
 export function parseStudentSituationResult(value: unknown): StudentSituationResult {
   if (!isPlainObject(value)) throw new SchemaValidationError("近况结果必须是对象。");
   assertNoUnknownKeys(value, SITUATION_RESULT_KEYS, "近况结果");
-  if (typeof value.insufficientData !== "boolean") throw new SchemaValidationError("insufficientData 必须是布尔值。");
-  if (!Array.isArray(value.facts) || !Array.isArray(value.possibleClues) || !Array.isArray(value.pendingConfirmations)) {
-    throw new SchemaValidationError("近况结果分区必须是数组。");
-  }
+  if (typeof value.insufficientData !== "boolean") throw new SchemaValidationError("insufficientData 必须是布尔值。", "invalid_type");
   return {
-    studentId: parseRequiredString(value.studentId, "studentId"),
-    facts: value.facts.map(parseCitedText),
-    possibleClues: value.possibleClues.map(parseCitedText),
-    pendingConfirmations: value.pendingConfirmations.map(parseCitedText),
+    ...parseSituationFields(value),
     insufficientData: value.insufficientData,
-    reviewPrompt: parseRequiredString(value.reviewPrompt, "reviewPrompt"),
+    context: parseAiContextMeta(value.context),
   };
 }
 
 export function parseTalkCardResult(value: unknown): TalkCardResult {
   if (!isPlainObject(value)) throw new SchemaValidationError("谈话卡片结果必须是对象。");
   assertNoUnknownKeys(value, TALK_CARD_RESULT_KEYS, "谈话卡片结果");
-  if (!Array.isArray(value.recentFacts) || !Array.isArray(value.actionsTaken) || !Array.isArray(value.pendingConfirmations) || !Array.isArray(value.suggestedQuestions) || !Array.isArray(value.citations)) {
-    throw new SchemaValidationError("谈话卡片字段格式无效。");
-  }
   return {
-    studentId: parseRequiredString(value.studentId, "studentId"),
-    recentFacts: value.recentFacts.map(parseCitedText),
-    actionsTaken: value.actionsTaken.map(parseCitedText),
-    pendingConfirmations: value.pendingConfirmations.map(parseCitedText),
-    suggestedQuestions: value.suggestedQuestions.map((item) => parseRequiredString(item, "suggestedQuestions")),
-    citations: value.citations.map(parseRecordCitation),
-    reviewPrompt: parseRequiredString(value.reviewPrompt, "reviewPrompt"),
+    ...parseTalkCardFields(value),
+    context: parseAiContextMeta(value.context),
   };
 }
 
 export function parseParentMessageResult(value: unknown): ParentMessageResult {
   if (!isPlainObject(value)) throw new SchemaValidationError("家校沟通草稿结果必须是对象。");
   assertNoUnknownKeys(value, PARENT_MESSAGE_RESULT_KEYS, "家校沟通草稿结果");
-  if (!Array.isArray(value.citations) || value.citations.length === 0) throw new SchemaValidationError("家校沟通草稿必须包含引用。");
-  const draft = parseRequiredString(value.draft, "draft").trim();
-  if (!draft) throw new SchemaValidationError("draft 不能为空。");
   return {
-    studentId: parseRequiredString(value.studentId, "studentId"),
-    draft,
-    citations: value.citations.map(parseRecordCitation),
-    reviewPrompt: parseRequiredString(value.reviewPrompt, "reviewPrompt"),
+    ...parseParentMessageFields(value),
+    context: parseAiContextMeta(value.context),
   };
+}
+
+export function parseModelStudentSituationOutput(value: unknown): ModelStudentSituationOutput {
+  if (!isPlainObject(value)) throw new SchemaValidationError("近况模型输出必须是对象。", "invalid_type");
+  assertNoUnknownKeys(value, MODEL_SITUATION_OUTPUT_KEYS, "近况模型输出");
+  return parseSituationFields(value);
+}
+
+export function parseModelTalkCardOutput(value: unknown): ModelTalkCardOutput {
+  if (!isPlainObject(value)) throw new SchemaValidationError("谈话卡片模型输出必须是对象。", "invalid_type");
+  assertNoUnknownKeys(value, MODEL_TALK_CARD_OUTPUT_KEYS, "谈话卡片模型输出");
+  return parseTalkCardFields(value);
+}
+
+export function parseModelParentMessageOutput(value: unknown): ModelParentMessageOutput {
+  if (!isPlainObject(value)) throw new SchemaValidationError("家校沟通草稿模型输出必须是对象。", "invalid_type");
+  assertNoUnknownKeys(value, MODEL_PARENT_MESSAGE_OUTPUT_KEYS, "家校沟通草稿模型输出");
+  return parseParentMessageFields(value);
 }
 const STUDENT_SITUATION_REQUEST_KEYS = new Set(["studentId", "timeRange", "type"]);
 const TALK_CARD_REQUEST_KEYS = new Set(["studentId", "timeRange", "recordIds"]);
@@ -539,6 +687,12 @@ function parseOptionalPhase5Range(value: unknown): RecordTimeRange | undefined {
 function parseNonEmptyString(value: unknown, label: string): string {
   const parsed = parseRequiredString(value, label).trim();
   if (!parsed) throw new SchemaValidationError(`${label} 不能为空。`);
+  return parsed;
+}
+
+function parseNonBlankStringPreservingWhitespace(value: unknown, label: string): string {
+  const parsed = parseRequiredString(value, label);
+  if (!parsed.trim()) throw new SchemaValidationError(`${label} 不能为空。`);
   return parsed;
 }
 
