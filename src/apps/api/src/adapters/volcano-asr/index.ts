@@ -566,8 +566,7 @@ export function asrMode(): "mock" | "volcano" {
   if (process.env.npm_lifecycle_event === "test") return "mock";
   const appId = (process.env.VOLCANO_ASR_APP_ID ?? "").trim();
   const url = (process.env.VOLCANO_ASR_WS_URL ?? "").trim();
-  const resource = (process.env.VOLCANO_ASR_RESOURCE_ID ?? "").trim();
-  return appId && url && resource ? "volcano" : "mock";
+  return appId && url ? "volcano" : "mock";
 }
 
 export function createAsrAdapter(): AsrAdapter {
