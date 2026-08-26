@@ -480,7 +480,7 @@ export function HomePage({
                 <p>
                   {voiceBlocked
                     ? "模拟识别已停用。开启试用反馈模式后可继续用 mock。"
-                    : "按住按钮开始说话，松开后完成本次记录。"}
+                    : "点击开始说话，再次点击结束；也可以按住说话、松开结束。"}
                 </p>
               )}
               {state === "transcribing_done" && (

@@ -710,8 +710,18 @@ export function useVoiceStream(options: {
 
     const connected = await connectWs(clientSessionIdRef.current, "pcm", PCM_SAMPLE_RATE, gen);
     if (!guard(gen)) return;
+    if (stoppedRef.current) {
+      if (connected) {
+        setState("stopping");
+        recorderRef.current?.stop();
+        return;
+      }
+      releaseTracks();
+      cleanState();
+      setState("idle");
+      return;
+    }
     if (!connected) {
-      // 连接失败或取消：停止 recorder，释放资源
       const r = recorderRef.current;
       if (r && r.state === "recording") {
         shouldFallbackRef.current = true;
@@ -725,27 +735,13 @@ export function useVoiceStream(options: {
     maxTimerRef.current = setTimeout(() => {
       if (recorderRef.current?.state === "recording") { setState("stopping"); recorderRef.current.stop(); }
     }, MAX_DURATION_MS);
-  }, [state, connectWs, setupPcmPipeline, startRecording, releaseTracks, guard]);
+  }, [state, connectWs, setupPcmPipeline, startRecording, releaseTracks, cleanState, guard]);
 
   const stop = useCallback(async () => {
     if (state === "requesting_permission" || state === "connecting") {
-      stoppedRef.current = true; stopInFlightRef.current = true;
-      closeWs();
-      if (reconnectTimerRef.current) { clearTimeout(reconnectTimerRef.current); reconnectTimerRef.current = null; }
-      const r = recorderRef.current;
-      if (r && r.state !== "inactive") {
-        // connecting 时 recorder 可能已 start（MediaRecorder vs PCM 并行）
-        shouldFallbackRef.current = true;
-        r.stop();
-        // wait for recorder's completion promise
-        if (recorderCompletionResolveRef.current) {
-          await new Promise<void>((resolve) => {
-            const orig = recorderCompletionResolveRef.current;
-            recorderCompletionResolveRef.current = () => { orig?.(); resolve(); };
-          });
-        }
-      }
-      releaseTracks(); cleanState(); setState("idle"); return;
+      stoppedRef.current = true;
+      stopInFlightRef.current = true;
+      return;
     }
     if (state !== "recording") return;
     if (maxTimerRef.current) { clearTimeout(maxTimerRef.current); maxTimerRef.current = null; }
@@ -763,7 +759,7 @@ export function useVoiceStream(options: {
     if (!guard(gen)) return;
     setState("stopping");
     recorderRef.current?.stop();
-  }, [state, closeWs, releaseTracks, cleanState, workletFlush, guard]);
+  }, [state, workletFlush, guard]);
 
   const cancel = useCallback(() => {
     cancelledRef.current = true; stopInFlightRef.current = true;
