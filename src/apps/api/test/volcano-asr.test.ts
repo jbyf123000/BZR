@@ -154,10 +154,10 @@ describe("火山连接请求合同", () => {
     assert.equal("Authorization" in headers, false);
   });
 
-  test("豆包 2.0 小时版忽略残留 Access Key，只用 X-Api-Key", () => {
+  test("豆包 2.0 小时版有 Access Token 时走旧控制台鉴权头", () => {
     const headers = buildVolcanoHeaders({
       appId: "app-id",
-      accessKey: "leftover-access-token",
+      accessKey: "access-token",
       resourceId: "volc.seedasr.sauc.duration",
       requestId: "request-id",
     });
@@ -166,10 +166,10 @@ describe("火山连接请求合同", () => {
       "X-Api-Resource-Id": "volc.seedasr.sauc.duration",
       "X-Api-Request-Id": "request-id",
       "X-Api-Sequence": "-1",
-      "X-Api-Key": "app-id",
+      "X-Api-App-Key": "app-id",
+      "X-Api-Access-Key": "access-token",
     });
-    assert.equal("X-Api-App-Key" in headers, false);
-    assert.equal("X-Api-Access-Key" in headers, false);
+    assert.equal("X-Api-Key" in headers, false);
   });
 
   test("final 只在 stop 后收到 definite 的非空结果时触发", () => {

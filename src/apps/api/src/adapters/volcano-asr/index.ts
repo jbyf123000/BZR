@@ -330,13 +330,11 @@ export function buildVolcanoHeaders(input: {
     "X-Api-Sequence": "-1",
   };
 
-  const useNewConsoleAuth =
-    !input.accessKey || input.resourceId.includes("seedasr");
-  if (useNewConsoleAuth) {
-    headers["X-Api-Key"] = input.appId;
-  } else {
+  if (input.accessKey) {
     headers["X-Api-App-Key"] = input.appId;
     headers["X-Api-Access-Key"] = input.accessKey;
+  } else {
+    headers["X-Api-Key"] = input.appId;
   }
 
   return headers;
