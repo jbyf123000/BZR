@@ -562,16 +562,15 @@ export class VolcanoAsrAdapter implements AsrAdapter {
 
 // ============ 工厂：按配置选择 ============
 
-export function createAsrAdapter(): AsrAdapter {
-  // 新版控制台：APP_ID + WS_URL + RESOURCE_ID 即可
-  // 旧版控制台：还需 ACCESS_KEY（SECRET_KEY 预留）
-  const hasCredentials =
-    config.VOLCANO_ASR_APP_ID &&
-    config.VOLCANO_ASR_WS_URL &&
-    config.VOLCANO_ASR_RESOURCE_ID;
+export function asrMode(): "mock" | "volcano" {
+  if (process.env.npm_lifecycle_event === "test") return "mock";
+  const appId = (process.env.VOLCANO_ASR_APP_ID ?? "").trim();
+  const url = (process.env.VOLCANO_ASR_WS_URL ?? "").trim();
+  const resource = (process.env.VOLCANO_ASR_RESOURCE_ID ?? "").trim();
+  return appId && url && resource ? "volcano" : "mock";
+}
 
-  if (hasCredentials) {
-    return new VolcanoAsrAdapter();
-  }
+export function createAsrAdapter(): AsrAdapter {
+  if (asrMode() === "volcano") return new VolcanoAsrAdapter();
   return new MockAsrAdapter();
 }

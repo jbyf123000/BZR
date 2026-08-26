@@ -196,6 +196,86 @@ function extractTranscript(message: string): string {
     .replace(/转写文本：/g, "")
     .trim();
 }
+export const DEFAULT_DOUBAO_CHAT_URL = "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
+
+export function resolveChatCompletionsUrl(endpoint: string): string {
+  const trimmed = endpoint.trim().replace(/\/+$/, "");
+  if (trimmed.endsWith("/chat/completions")) return trimmed;
+  return `${trimmed}/chat/completions`;
+}
+
+export function stripModelFence(text: string): string {
+  const trimmed = text.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced?.[1]?.trim() ?? trimmed;
+}
+
+export function hasTextModelCredentials(): boolean {
+  const apiKey = (process.env.TEXT_MODEL_API_KEY ?? "").trim();
+  const model = (process.env.TEXT_MODEL_NAME ?? "").trim();
+  return apiKey.length > 0 && model.length > 0;
+}
+
+export function textModelMode(): "mock" | "doubao" {
+  if (process.env.npm_lifecycle_event === "test") return "mock";
+  return hasTextModelCredentials() ? "doubao" : "mock";
+}
+
+export class DoubaoTextModelAdapter implements TextModelAdapter {
+  constructor(
+    private readonly deps: {
+      apiKey: string;
+      endpoint: string;
+      model: string;
+      fetchImpl?: typeof fetch;
+    },
+  ) {}
+
+  async complete(input: {
+    systemPrompt: string;
+    userMessage: string;
+    temperature?: number;
+    maxTokens?: number;
+    task?: string;
+  }): Promise<string> {
+    const fetchImpl = this.deps.fetchImpl ?? fetch;
+    const response = await fetchImpl(resolveChatCompletionsUrl(this.deps.endpoint), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.deps.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: this.deps.model,
+        messages: [
+          { role: "system", content: input.systemPrompt },
+          { role: "user", content: input.userMessage },
+        ],
+        temperature: input.temperature ?? 0.2,
+      }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) {
+      throw new Error("文本模型请求失败。");
+    }
+    const payload: unknown = await response.json();
+    if (typeof payload !== "object" || payload === null || !("choices" in payload) || !Array.isArray(payload.choices)) {
+      throw new Error("文本模型返回格式无效。");
+    }
+    const first = payload.choices[0];
+    if (typeof first !== "object" || first === null || !("message" in first) || typeof first.message !== "object" || first.message === null || !("content" in first.message) || typeof first.message.content !== "string") {
+      throw new Error("文本模型返回为空。");
+    }
+    const content = stripModelFence(first.message.content);
+    if (!content) throw new Error("文本模型返回为空。");
+    return content;
+  }
+}
+
 export function createTextModelAdapter(): TextModelAdapter {
-  return new MockTextModelAdapter();
+  if (textModelMode() === "mock") return new MockTextModelAdapter();
+  const apiKey = (process.env.TEXT_MODEL_API_KEY ?? "").trim();
+  const model = (process.env.TEXT_MODEL_NAME ?? "").trim();
+  const endpoint = (process.env.TEXT_MODEL_ENDPOINT ?? "").trim() || DEFAULT_DOUBAO_CHAT_URL;
+  return new DoubaoTextModelAdapter({ apiKey, endpoint, model });
 }

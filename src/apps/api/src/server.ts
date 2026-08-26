@@ -13,6 +13,8 @@ import { reminderRoutes } from "./modules/reminders/routes.js";
 import { aiRoutes } from "./modules/ai/routes.js";
 import { voiceRoutes } from "./modules/voice/routes.js";
 import { registerVoiceWebSocket } from "./modules/voice/ws-gateway.js";
+import { asrMode } from "./adapters/volcano-asr/index.js";
+import { textModelMode } from "./adapters/text-model/index.js";
 import { exportRoutes } from "./modules/export/routes.js";
 import { backupRoutes } from "./modules/backup/routes.js";
 import { diagnosticRoutes } from "./modules/diagnostics/routes.js";
@@ -43,7 +45,12 @@ async function buildServer() {
   await app.register(websocket);
 
   app.get("/api/health", async () => {
-    return { ok: true, timestamp: new Date().toISOString() };
+    return {
+      ok: true,
+      timestamp: new Date().toISOString(),
+      asr: asrMode(),
+      textModel: textModelMode(),
+    };
   });
 
   await app.register(authRoutes);
