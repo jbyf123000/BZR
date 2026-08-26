@@ -9,6 +9,7 @@ import type {
 } from "@bzr/shared";
 import { pickMimeType } from "./useVoiceRecorder";
 import { decideReconnect } from "../../lib/reconnect-policy";
+import { shouldConfirmFallback } from "../../lib/voice-press-policy";
 import type { VoiceRecorderState } from "./types";
 
 const CHUNK_TIMESLICE_MS = 250;
@@ -20,7 +21,8 @@ const PCM_WORKLET_URL = "/pcm-worklet.js";
 const FLUSH_TIMEOUT_MS = 2_000;
 const RECONNECT_MAX_ATTEMPTS = 3;
 const RECONNECT_BASE_DELAY_MS = 1_000;
-const SEND_ACK_TIMEOUT_MS = 2_000; // 等待 ACK barrier 的最大时间
+const SEND_ACK_TIMEOUT_MS = 2_000;
+const SESSION_WAIT_MS = 2_000;
 
 export interface VoiceStreamController {
   state: VoiceRecorderState;
@@ -189,14 +191,33 @@ export function useVoiceStream(options: {
     releasePcmResources();
 
     const chunks = allChunksRef.current;
-    if (chunks.length === 0) { setState("idle"); return; }
     const mimeType = mimeTypeRef.current ?? "audio/webm";
     const blob = new Blob(chunks, { type: mimeType });
-    if (blob.size === 0) { setState("idle"); return; }
     const durationMs = Date.now() - startedAtRef.current;
+    if (
+      !shouldConfirmFallback({
+        chunkCount: chunks.length,
+        blobSize: blob.size,
+        durationMs,
+      })
+    ) {
+      setState("idle");
+      return;
+    }
     setState("pending_retry");
     onFallbackRef.current(blob, mimeType, durationMs, clientSessionIdRef.current ?? undefined);
   }, [closeWs, releasePcmResources]);
+
+  const waitForSessionId = useCallback(async (gen: number, timeoutMs: number): Promise<string | null> => {
+    if (sessionIdRef.current) return sessionIdRef.current;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!guard(gen) || cancelledRef.current) return sessionIdRef.current;
+      if (sessionIdRef.current) return sessionIdRef.current;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return sessionIdRef.current;
+  }, [guard]);
 
   // === initiateFallback: 异步等待 recorder finalization ===
   const initiateFallback = useCallback(async (gen: number) => {
@@ -351,14 +372,20 @@ export function useVoiceStream(options: {
         case "error": {
           if (!guard(gen) || fallbackRequestedRef.current) return;
           setErrorCode(msg.code);
-          if (["ASR_AUTH_FAILED","ASR_RATE_LIMITED","ASR_TIMEOUT","ASR_ERROR","INTERNAL_ERROR"].includes(msg.code)) {
-            void initiateFallback(gen);
+          fallbackRequestedRef.current = true;
+          fallbackDoneRef.current = true;
+          if (finalTimerRef.current) {
+            clearTimeout(finalTimerRef.current);
+            finalTimerRef.current = null;
           }
+          closeWs();
+          releaseTracks();
+          setState("asr_error");
           break;
         }
       }
     },
-    [closeWs, sendWs, initiateFallback, guard],
+    [closeWs, sendWs, initiateFallback, guard, releaseTracks],
   );
 
   // === reconnectWs: 重连 ===
@@ -480,12 +507,6 @@ export function useVoiceStream(options: {
         await ctx.resume();
         if (!guard(gen)) { await ctx.close(); throw new Error("生命周期已过期"); }
 
-        // 检查实际采样率是否匹配
-        if (ctx.sampleRate !== PCM_SAMPLE_RATE) {
-          await ctx.close();
-          throw new Error(`采样率不匹配: 期望 ${PCM_SAMPLE_RATE}，实际 ${ctx.sampleRate}`);
-        }
-
         await ctx.audioWorklet.addModule(PCM_WORKLET_URL);
         if (!guard(gen)) { await ctx.close(); throw new Error("生命周期已过期"); }
 
@@ -606,7 +627,10 @@ export function useVoiceStream(options: {
 
         if (shouldFallbackRef.current) { doFallback(); return; }
 
-        const sessionId = sessionIdRef.current;
+        let sessionId = sessionIdRef.current;
+        if (streamMode && !sessionId) {
+          sessionId = await waitForSessionId(recordingGen, SESSION_WAIT_MS);
+        }
         if (!streamMode || !sessionId) { doFallback(); return; }
 
         const lastSeq = nextSeqRef.current - 1;
@@ -658,7 +682,7 @@ export function useVoiceStream(options: {
       recorder.start(CHUNK_TIMESLICE_MS);
       if (!streamMode) setState("recording");
     },
-    [cleanState, releaseTracks, sendWs, doFallback, guard],
+    [cleanState, releaseTracks, sendWs, doFallback, guard, waitForSessionId],
   );
 
   // ========== 公开方法 ==========
@@ -712,9 +736,13 @@ export function useVoiceStream(options: {
     if (!guard(gen)) return;
     if (stoppedRef.current) {
       if (connected) {
-        setState("stopping");
-        recorderRef.current?.stop();
-        return;
+        const sid = await waitForSessionId(gen, SESSION_WAIT_MS);
+        if (!guard(gen)) return;
+        if (sid) {
+          setState("stopping");
+          recorderRef.current?.stop();
+          return;
+        }
       }
       releaseTracks();
       cleanState();
@@ -735,7 +763,7 @@ export function useVoiceStream(options: {
     maxTimerRef.current = setTimeout(() => {
       if (recorderRef.current?.state === "recording") { setState("stopping"); recorderRef.current.stop(); }
     }, MAX_DURATION_MS);
-  }, [state, connectWs, setupPcmPipeline, startRecording, releaseTracks, cleanState, guard]);
+  }, [state, connectWs, setupPcmPipeline, startRecording, releaseTracks, cleanState, guard, waitForSessionId]);
 
   const stop = useCallback(async () => {
     if (state === "requesting_permission" || state === "connecting") {

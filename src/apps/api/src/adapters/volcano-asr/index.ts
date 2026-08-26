@@ -395,10 +395,11 @@ class VolcanoAsrStream implements AsrStream {
   private partialCb: ((text: string) => void) | null = null;
   private finalCb: ((text: string) => void) | null = null;
   private errorCb: ((error: AsrError) => void) | null = null;
-  private seq = 1;
+  private seq = 2;
   private stopped = false;
   private cancelled = false;
   private finalEmitted = false;
+  private pendingError: AsrError | null = null;
 
   constructor(input: AsrStartInput) {
     this.sessionId = input.sessionId;
@@ -460,24 +461,22 @@ class VolcanoAsrStream implements AsrStream {
           }
         } else if (frame.messageType === MSG_TYPE_ERROR) {
           const mapped = mapVolcanoErrorCode(frame.errorCode ?? 0);
-          this.errorCb?.({
-            code: mapped,
-            message: "识别服务返回错误。",
-          });
+          const error = { code: mapped, message: "识别服务返回错误。" };
+          if (!settled) {
+            settled = true;
+            reject(new AsrConnectionError(mapped, "识别服务返回错误。"));
+          }
+          this.emitError(error);
         }
       });
 
       ws.on("error", (err) => {
-        // 握手阶段 401/403 → 鉴权失败；其余 → 通用错误
         const msg = err.message ?? "";
         const isAuth = msg.includes("401") || msg.includes("403");
-        // 连接建立后注册了 errorCb → 通过回调通知；否则抛出稳定码错误
-        if (this.errorCb) {
-          this.errorCb({
-            code: isAuth ? "ASR_AUTH_FAILED" : "ASR_ERROR",
-            message: "识别服务连接失败。",
-          });
-        }
+        this.emitError({
+          code: isAuth ? "ASR_AUTH_FAILED" : "ASR_ERROR",
+          message: "识别服务连接失败。",
+        });
         if (!settled) {
           settled = true;
           reject(isAuth ? new AsrConnectionError("ASR_AUTH_FAILED", "识别服务连接失败。") : err);
@@ -486,7 +485,7 @@ class VolcanoAsrStream implements AsrStream {
 
       ws.on("close", () => {
         if (!this.cancelled && !this.stopped) {
-          this.errorCb?.({
+          this.emitError({
             code: "ASR_ERROR",
             message: "识别服务连接中断。",
           });
@@ -549,6 +548,16 @@ class VolcanoAsrStream implements AsrStream {
 
   onError(cb: (error: AsrError) => void): void {
     this.errorCb = cb;
+    if (this.pendingError) {
+      const error = this.pendingError;
+      this.pendingError = null;
+      cb(error);
+    }
+  }
+
+  private emitError(error: AsrError): void {
+    if (this.errorCb) this.errorCb(error);
+    else this.pendingError = error;
   }
 }
 

@@ -496,6 +496,9 @@ export function HomePage({
                     "识别服务暂不可用，已保留录音，将通过备用通道上传。"}
                 </p>
               )}
+              {state === "asr_error" && (
+                <p className="voice-error">识别失败，请再试一次。</p>
+              )}
             </div>
 
             <VoiceButton

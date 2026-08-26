@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  shouldStartHoldTimer,
+  type VoicePressMode,
+} from "../../lib/voice-press-policy";
 import type { VoiceRecorderState } from "./types";
 
 const HOLD_MS = 280;
@@ -19,10 +23,9 @@ export function VoiceButton({
   onCancel,
 }: VoiceButtonProps) {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const modeRef = useRef<"idle" | "arming" | "hold" | "toggle">("idle");
-  const [mode, setMode] = useState<"idle" | "arming" | "hold" | "toggle">(
-    "idle",
-  );
+  const modeRef = useRef<VoicePressMode>("idle");
+  const pointerDownRef = useRef(false);
+  const [mode, setMode] = useState<VoicePressMode>("idle");
 
   const clearHoldTimer = () => {
     if (timerRef.current) {
@@ -33,8 +36,35 @@ export function VoiceButton({
 
   const resetMode = () => {
     clearHoldTimer();
+    pointerDownRef.current = false;
     modeRef.current = "idle";
     setMode("idle");
+  };
+
+  const armHoldIfRecording = () => {
+    if (timerRef.current) return;
+    if (
+      !shouldStartHoldTimer({
+        mode: modeRef.current,
+        pointerDown: pointerDownRef.current,
+        recording: state === "recording",
+      })
+    ) {
+      return;
+    }
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      if (
+        shouldStartHoldTimer({
+          mode: modeRef.current,
+          pointerDown: pointerDownRef.current,
+          recording: true,
+        })
+      ) {
+        modeRef.current = "hold";
+        setMode("hold");
+      }
+    }, HOLD_MS);
   };
 
   useEffect(() => {
@@ -42,10 +72,13 @@ export function VoiceButton({
       state === "idle" ||
       state === "transcribing_done" ||
       state === "pending_retry" ||
-      state === "permission_denied"
+      state === "permission_denied" ||
+      state === "asr_error"
     ) {
       resetMode();
+      return;
     }
+    armHoldIfRecording();
   }, [state]);
 
   useEffect(() => () => clearHoldTimer(), []);
@@ -53,7 +86,7 @@ export function VoiceButton({
   const handlePointerDown = (e: React.PointerEvent) => {
     if (disabled) return;
     e.preventDefault();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 
     if (modeRef.current === "toggle") {
       onPressEnd();
@@ -63,20 +96,17 @@ export function VoiceButton({
 
     if (modeRef.current !== "idle") return;
 
+    pointerDownRef.current = true;
     modeRef.current = "arming";
     setMode("arming");
     onPressStart();
-    timerRef.current = setTimeout(() => {
-      if (modeRef.current === "arming") {
-        modeRef.current = "hold";
-        setMode("hold");
-      }
-    }, HOLD_MS);
+    armHoldIfRecording();
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
     if (disabled) return;
     e.preventDefault();
+    pointerDownRef.current = false;
     clearHoldTimer();
 
     if (modeRef.current === "arming") {
@@ -94,6 +124,7 @@ export function VoiceButton({
   const handlePointerCancel = (e: React.PointerEvent) => {
     if (disabled) return;
     e.preventDefault();
+    pointerDownRef.current = false;
     clearHoldTimer();
 
     if (modeRef.current === "arming") {
@@ -131,7 +162,7 @@ export function VoiceButton({
 
 function getButtonText(
   state: VoiceRecorderState,
-  mode: "idle" | "arming" | "hold" | "toggle",
+  mode: VoicePressMode,
 ): string {
   if (state === "stopping") return "整理中...";
   if (state === "connecting" || state === "requesting_permission") {

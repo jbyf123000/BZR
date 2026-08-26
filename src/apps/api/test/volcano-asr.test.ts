@@ -214,7 +214,15 @@ describe("VolcanoAsrAdapter 本地生产链路", () => {
     config.VOLCANO_ASR_APP_ID = "local-app-id";
     config.VOLCANO_ASR_ACCESS_KEY = "local-access-token";
     config.VOLCANO_ASR_WS_URL = `ws://127.0.0.1:${address.port}`;
-    config.VOLCANO_ASR_RESOURCE_ID = "local-resource-id";
+    const resourceDesc = Object.getOwnPropertyDescriptor(
+      config,
+      "VOLCANO_ASR_RESOURCE_ID",
+    );
+    Object.defineProperty(config, "VOLCANO_ASR_RESOURCE_ID", {
+      configurable: true,
+      enumerable: true,
+      get: () => "local-resource-id",
+    });
 
     wss.on("connection", (socket, request) => {
       const closed = Promise.withResolvers<void>();
@@ -255,13 +263,14 @@ describe("VolcanoAsrAdapter 本地生产链路", () => {
 
           assert.equal(messageType, MSG_TYPE_AUDIO_ONLY_REQUEST);
           if (flags === FLAG_POSITIVE_SEQUENCE) {
+            assert.equal(frame.readInt32BE(4), 2);
             assert.equal(frame.readUInt32BE(8), 4);
             audioSeen = true;
             return;
           }
 
           assert.equal(flags, FLAG_NEGATIVE_SEQUENCE);
-          assert.equal(frame.readInt32BE(4), -2);
+          assert.equal(frame.readInt32BE(4), -3);
           assert.equal(frame.readUInt32BE(8), 0);
           assert.equal(fullRequestSeen, true);
           assert.equal(audioSeen, true);
@@ -333,7 +342,9 @@ describe("VolcanoAsrAdapter 本地生产链路", () => {
         config.VOLCANO_ASR_APP_ID = originalConfig.appId;
         config.VOLCANO_ASR_ACCESS_KEY = originalConfig.accessKey;
         config.VOLCANO_ASR_WS_URL = originalConfig.wsUrl;
-        config.VOLCANO_ASR_RESOURCE_ID = originalConfig.resourceId;
+        if (resourceDesc) {
+          Object.defineProperty(config, "VOLCANO_ASR_RESOURCE_ID", resourceDesc);
+        }
       }
     }
   });

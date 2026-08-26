@@ -350,7 +350,8 @@ export function createVoiceGatewayHandler(adapter: AsrAdapter, options?: Gateway
             allStates.set(socketId, state);
             activeConnections.set(clientSessionId, { socketId });
 
-            // 启动 ASR 流
+            send(socket, { type: "session_started", sessionId: serverSessionId, clientSessionId });
+
             void (async () => {
               const st = state;
               if (!st || !st.active) return;
@@ -361,50 +362,67 @@ export function createVoiceGatewayHandler(adapter: AsrAdapter, options?: Gateway
                   sampleRate: msg.audio.sampleRate,
                 });
 
-                if (!st.active || st.stopped || st.cancelled || st.failedTerminal || st.completedTerminal) {
-                  await asrStream.cancel();
-                  return;
-                }
-                st.asrStream = asrStream;
+                enqueue(async () => {
+                  if (!st.active || st.cancelled || st.failedTerminal || st.completedTerminal) {
+                    await asrStream.cancel();
+                    return;
+                  }
 
-                asrStream.onPartial((text) => {
-                  if (!st.active || st.cancelled || st.stopped || st.failedTerminal || st.completedTerminal) return;
-                  st.lastPartial = text;
-                  send(socket, { type: "partial_transcript", sessionId: st.sessionId, text, isStable: false });
-                });
+                  asrStream.onPartial((text) => {
+                    if (!st.active || st.cancelled || st.stopped || st.failedTerminal || st.completedTerminal) return;
+                    st.lastPartial = text;
+                    send(socket, { type: "partial_transcript", sessionId: st.sessionId, text, isStable: false });
+                  });
 
-                asrStream.onFinal((text) => {
-                  // 只接受：stopped && 非空文本（definite 非空 final）
-                  if (!st.active || st.cancelled || st.failedTerminal || st.completedTerminal) return;
-                  if (!st.stopped) return;
-                  if (!text || text.length === 0) return;
-                  clearTimersAndAsr(st);
-                  const entered = enterTerminal(st, { status: "completed", finalText: text });
-                  if (entered) {
-                    send(socket, { type: "final_transcript", sessionId: st.sessionId, text, simulated: st.isSimulated });
-                  } else if (st.failedTerminal) {
-                    // DB 失败 → 空音频 → 都给客户端 INTERNAL_ERROR
-                    sendError(socket, "INTERNAL_ERROR", getSafeErrorMessage("INTERNAL_ERROR"), st.sessionId);
+                  asrStream.onFinal((text) => {
+                    if (!st.active || st.cancelled || st.failedTerminal || st.completedTerminal) return;
+                    if (!st.stopped) return;
+                    if (!text || text.length === 0) return;
+                    clearTimersAndAsr(st);
+                    const entered = enterTerminal(st, { status: "completed", finalText: text });
+                    if (entered) {
+                      send(socket, { type: "final_transcript", sessionId: st.sessionId, text, simulated: st.isSimulated });
+                    } else if (st.failedTerminal) {
+                      sendError(socket, "INTERNAL_ERROR", getSafeErrorMessage("INTERNAL_ERROR"), st.sessionId);
+                    }
+                  });
+
+                  asrStream.onError((err) => {
+                    if (!st.active || st.cancelled || st.failedTerminal || st.completedTerminal) return;
+                    const code = mapAsrErrorCode(err.code);
+                    const safeMsg = getSafeErrorMessage(code);
+                    if (enterTerminal(st, { status: "failed", errorCode: code, errorMessage: safeMsg })) {
+                      sendError(socket, code, safeMsg, st.sessionId);
+                    }
+                  });
+
+                  st.asrStream = asrStream;
+
+                  for (const buf of st.chunks) {
+                    try {
+                      await asrStream.sendAudioChunk(buf);
+                    } catch {
+                      const safeMsg = getSafeErrorMessage("ASR_ERROR");
+                      if (enterTerminal(st, { status: "failed", errorCode: "ASR_ERROR", errorMessage: "识别服务暂时不可用。" })) {
+                        sendError(socket, "ASR_ERROR", safeMsg, st.sessionId);
+                      }
+                      return;
+                    }
+                  }
+
+                  if (st.stopped) {
+                    try { await asrStream.stop(); } catch { /* stopTimer 兜底 */ }
                   }
                 });
-
-                asrStream.onError((err) => {
+              } catch (err) {
+                enqueue(async () => {
                   if (!st.active || st.cancelled || st.failedTerminal || st.completedTerminal) return;
-                  const code = mapAsrErrorCode(err.code);
+                  const code = err instanceof AsrConnectionError ? err.code : "ASR_ERROR";
                   const safeMsg = getSafeErrorMessage(code);
                   if (enterTerminal(st, { status: "failed", errorCode: code, errorMessage: safeMsg })) {
-                    sendError(socket, code, safeMsg, st.sessionId);
+                    sendError(socket, code as VoiceStreamErrorCode, safeMsg, st.sessionId);
                   }
                 });
-
-                send(socket, { type: "session_started", sessionId: serverSessionId, clientSessionId });
-              } catch (err) {
-                if (!st.active || st.stopped || st.cancelled || st.failedTerminal || st.completedTerminal) return;
-                const code = err instanceof AsrConnectionError ? err.code : "ASR_ERROR";
-                const safeMsg = getSafeErrorMessage(code);
-                if (enterTerminal(st, { status: "failed", errorCode: code, errorMessage: safeMsg })) {
-                  sendError(socket, code as VoiceStreamErrorCode, safeMsg, st.sessionId);
-                }
               }
             })();
 
@@ -541,13 +559,6 @@ export function createVoiceGatewayHandler(adapter: AsrAdapter, options?: Gateway
             if (st.asrStream) {
               try { await st.asrStream.stop(); } catch {
                 // stop 失败：等待 stopTimer 超时走失败路径
-              }
-            } else {
-              clearTimeout(st.stopTimer);
-              st.stopTimer = null;
-              const safeMsg = getSafeErrorMessage("ASR_ERROR");
-              if (enterTerminal(st, { status: "failed", errorCode: "ASR_ERROR", errorMessage: "识别服务不可用。" })) {
-                sendError(socket, "ASR_ERROR", safeMsg, st.sessionId);
               }
             }
             break;

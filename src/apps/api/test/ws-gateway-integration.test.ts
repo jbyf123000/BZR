@@ -95,6 +95,7 @@ class CtrlStream implements AsrStream {
   stopped = false;
   cancelled = false;
   rejectSend = false;
+  received: Buffer[] = [];
   delayFinalMs = 0;
   delayErrorMs = 0;
   private delayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -108,8 +109,9 @@ class CtrlStream implements AsrStream {
     this.callbackFired = new Promise<void>((r) => { this._callbackFired = r; });
   }
 
-  async sendAudioChunk(_chunk: Buffer): Promise<void> {
+  async sendAudioChunk(chunk: Buffer): Promise<void> {
     if (this.rejectSend) throw new AsrConnectionError("ASR_ERROR", "adapter reject");
+    this.received.push(chunk);
   }
   async stop(): Promise<void> {
     if (this.stopped) return;
@@ -150,9 +152,12 @@ class CtrlAdapter implements AsrAdapter {
   rejectSend = false;
   delayFinalMs = 0;
   delayErrorMs = 0;
-  /** 传给新 CtrlStream 的 emitAfterCancel */
+  startDelayMs = 0;
   emitAfterCancel = false;
   async start(_input: { sessionId: string; audioFormat: string; sampleRate: number }): Promise<AsrStream> {
+    if (this.startDelayMs > 0) {
+      await wait(this.startDelayMs);
+    }
     const s = new CtrlStream();
     s.rejectSend = this.rejectSend;
     s.delayFinalMs = this.delayFinalMs;
@@ -482,6 +487,7 @@ describe("controlled adapter", () => {
     ctrlAdapter.delayErrorMs = 0;
     ctrlAdapter.rejectSend = false;
     ctrlAdapter.emitAfterCancel = false;
+    ctrlAdapter.startDelayMs = 0;
     await closeAll();
     if (ctrlApp) {
       try {
@@ -509,7 +515,9 @@ describe("controlled adapter", () => {
     ws1.send(startMsg(nextCid()));
     const sid = (parse(await recv(ws1)) as any).sessionId;
     ws1.send(aMsg(sid, 1));
-    assert.equal((parse(await recv(ws1)) as any).type, "error");
+    let rejectMsg = parse(await recv(ws1));
+    if (rejectMsg.type === "ack") rejectMsg = parse(await recv(ws1));
+    assert.equal(rejectMsg.type, "error");
     const session1 = getVoiceSession(sid);
     assert.equal(session1?.status, "failed");
     assert.equal(session1?.errorCode, "ASR_ERROR");
@@ -638,7 +646,8 @@ describe("controlled adapter", () => {
     ws2.send(startMsg(cid));
     await recv(ws2); // session_started
     ws2.send(aMsg(sid, 1));
-    const err2 = parse(await recv(ws2));
+    let err2 = parse(await recv(ws2));
+    if (err2.type === "ack") err2 = parse(await recv(ws2));
     assert.equal(err2.type, "error");
     await closeSocket(ws2);
     await wait(30);
@@ -654,5 +663,46 @@ describe("controlled adapter", () => {
     assert.equal(err3.code, "INVALID_SESSION");
     await closeSocket(ws3);
     ctrlAdapter.rejectSend = false;
+  });
+
+  test("session_started before slow ASR attach, early audio is replayed", async () => {
+    ctrlAdapter.lastStream = null;
+    ctrlAdapter.startDelayMs = 120;
+    const ws = dialCtrl(); await opened(ws);
+    ws.send(startMsg(nextCid()));
+    const started = parse(await recv(ws));
+    assert.equal(started.type, "session_started");
+    assert.equal(ctrlAdapter.lastStream, null);
+    const sid = typeof started.sessionId === "string" ? started.sessionId : "";
+    assert.ok(sid);
+    ws.send(aMsg(sid, 1));
+    assert.equal(parse(await recv(ws)).type, "ack");
+    const attachedAt = Date.now() + 1000;
+    while (!ctrlAdapter.lastStream && Date.now() < attachedAt) {
+      await wait(10);
+    }
+    assert.ok(ctrlAdapter.lastStream);
+    ws.send(stopMsg(sid, 1));
+    const final = parse(await recv(ws));
+    assert.equal(final.type, "final_transcript");
+    assert.equal(ctrlAdapter.lastStream.received.length, 1);
+    await closeSocket(ws);
+    ctrlAdapter.startDelayMs = 0;
+  });
+
+  test("stop before ASR attach still waits and returns final", async () => {
+    ctrlAdapter.lastStream = null;
+    ctrlAdapter.startDelayMs = 120;
+    const ws = dialCtrl(); await opened(ws);
+    ws.send(startMsg(nextCid()));
+    const sid = (parse(await recv(ws)) as { sessionId: string }).sessionId;
+    ws.send(aMsg(sid, 1));
+    assert.equal((parse(await recv(ws)) as { type: string }).type, "ack");
+    ws.send(stopMsg(sid, 1));
+    const final = parse(await recv(ws, 2000));
+    assert.equal(final.type, "final_transcript");
+    assert.notEqual(final.type, "error");
+    await closeSocket(ws);
+    ctrlAdapter.startDelayMs = 0;
   });
 });
