@@ -40,7 +40,7 @@ export interface VoiceRecorderController {
 }
 
 export function useVoiceRecorder(options: {
-  onUploaded: (transcript: string, voiceSessionId: string) => void;
+  onUploaded: (transcript: string, voiceSessionId: string, simulated: boolean) => void;
 }): VoiceRecorderController {
   const { onUploaded } = options;
   const [state, setState] = useState<VoiceRecorderState>("idle");
@@ -140,7 +140,7 @@ export function useVoiceRecorder(options: {
       const result = await uploadRecording(item);
       if (destroyedRef.current || genRef.current !== gen) return;
       setTranscript(result.transcript);
-      onUploadedRef.current(result.transcript, result.voiceSessionId);
+      onUploadedRef.current(result.transcript, result.voiceSessionId, result.simulated);
     } catch {
       // 上传失败：录音已保留在队列，UploadQueue 组件提示重试
       setTranscript("录音已保留，可在下方待上传列表重试。");
@@ -273,7 +273,7 @@ export function useVoiceRecorder(options: {
           return;
         }
         setTranscript(result.transcript);
-        onUploadedRef.current(result.transcript, result.voiceSessionId);
+        onUploadedRef.current(result.transcript, result.voiceSessionId, result.simulated);
       } catch {
         setTranscript("录音已保留，可在下方待上传列表重试。");
       }

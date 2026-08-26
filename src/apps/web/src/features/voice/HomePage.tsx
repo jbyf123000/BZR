@@ -30,13 +30,20 @@ interface PendingConfirmation {
   prepareError: string | null;
   preparing: boolean;
   awaitingClassSelection: boolean;
+  simulated: boolean;
 }
 
 export function HomePage({
   defaultInputMode,
+  feedbackMode,
+  asrMock,
+  textModelMock,
   onOpenStudents,
 }: {
   defaultInputMode: InputMode;
+  feedbackMode: boolean;
+  asrMock: boolean;
+  textModelMock: boolean;
   onOpenStudents: () => void;
 }) {
   const [inputMode, setInputMode] = useState<InputMode>(defaultInputMode);
@@ -72,7 +79,7 @@ export function HomePage({
   const pending = pendingConfirmations[0] ?? null;
 
   const handleVoiceCompleted = useCallback(
-    (rawTranscript: string, voiceSessionId: string) => {
+    (rawTranscript: string, voiceSessionId: string, simulated = false) => {
       if (
         !rawTranscript.trim() ||
         !voiceSessionId ||
@@ -90,6 +97,7 @@ export function HomePage({
           prepareError: null,
           preparing: false,
           awaitingClassSelection: !classesLoaded || !selectedClassId,
+          simulated,
         },
       ]);
     },
@@ -100,15 +108,15 @@ export function HomePage({
   handleVoiceCompletedRef.current = handleVoiceCompleted;
 
   const recorder = useVoiceRecorder({
-    onUploaded: (text, voiceSessionId) => {
-      handleVoiceCompleted(text, voiceSessionId);
+    onUploaded: (text, voiceSessionId, simulated) => {
+      handleVoiceCompleted(text, voiceSessionId, simulated);
     },
   });
 
   const stream = useVoiceStream({
-    onFinal: (text, _simulated, sessionId) => {
+    onFinal: (text, simulated, sessionId) => {
       if (!sessionId) return;
-      handleVoiceCompleted(text, sessionId);
+      handleVoiceCompleted(text, sessionId, simulated);
     },
     onFallbackToUpload: (blob, mimeType, durationMs, clientSessionId) => {
       void recorder.fallbackSaveAndUpload(
@@ -168,9 +176,9 @@ export function HomePage({
 
   useEffect(() => {
     let active = true;
-    void retryPendingUploads((transcript, voiceSessionId) => {
+    void retryPendingUploads((transcript, voiceSessionId, simulated) => {
       if (!active) return;
-      handleVoiceCompletedRef.current(transcript, voiceSessionId);
+      handleVoiceCompletedRef.current(transcript, voiceSessionId, simulated);
       setUploadQueueVersion((version) => version + 1);
     });
     return () => {
@@ -229,6 +237,21 @@ export function HomePage({
     }
 
     const { rawTranscript, voiceSessionId } = pending;
+    if (textModelMock && !feedbackMode) {
+      setPendingConfirmations((current) =>
+        current.map((item) =>
+          item.voiceSessionId === voiceSessionId
+            ? {
+                ...item,
+                prepareError: "当前为模拟整理，仅试用反馈模式可用。请手动填写后保存。",
+                preparing: false,
+              }
+            : item,
+        ),
+      );
+      return;
+    }
+
     preparationInFlightRef.current.add(voiceSessionId);
     setPendingConfirmations((current) => {
       const first = current[0];
@@ -268,7 +291,7 @@ export function HomePage({
         preparationInFlightRef.current.delete(voiceSessionId);
       }
     })();
-  }, [classesLoaded, pending, selectedClassId]);
+  }, [classesLoaded, feedbackMode, pending, selectedClassId, textModelMock]);
 
   const handleModeChange = (mode: InputMode) => {
     if (mode === inputMode) return;
@@ -345,6 +368,8 @@ export function HomePage({
     stream.partialTranscript ||
     stream.finalTranscript ||
     recorder.transcript;
+  const voiceBlocked = asrMock && !feedbackMode;
+
 
   return (
     <main className="home-page page-layout">
@@ -410,6 +435,12 @@ export function HomePage({
         </div>
       )}
 
+      {voiceBlocked && (
+        <div className="page-alert" role="alert">
+          当前语音识别为模拟服务。正式记录不可用，请在设置开启试用反馈模式，或接入真实识别。
+        </div>
+      )}
+
       {classes.length === 0 && !classLoadError && (
         <div className="page-alert" role="status">
           尚未创建班级。可先录音，确认写入前请先建立班级和学生。
@@ -446,7 +477,11 @@ export function HomePage({
                 <p>正在请求麦克风权限...</p>
               )}
               {state === "idle" && !displayTranscript && (
-                <p>按住按钮开始说话，松开后完成本次记录。</p>
+                <p>
+                  {voiceBlocked
+                    ? "模拟识别已停用。开启试用反馈模式后可继续用 mock。"
+                    : "按住按钮开始说话，松开后完成本次记录。"}
+                </p>
               )}
               {state === "transcribing_done" && (
                 <p className="voice-status__uploading">
@@ -465,7 +500,11 @@ export function HomePage({
 
             <VoiceButton
               state={state}
-              onPressStart={() => void stream.start()}
+              disabled={voiceBlocked}
+              onPressStart={() => {
+                if (voiceBlocked) return;
+                void stream.start();
+              }}
               onPressEnd={stream.stop}
               onCancel={stream.cancel}
             />
@@ -477,8 +516,8 @@ export function HomePage({
 
       <UploadQueue
         refreshKey={uploadQueueVersion}
-        onUploaded={(text, voiceSessionId) => {
-          handleVoiceCompleted(text, voiceSessionId);
+        onUploaded={(text, voiceSessionId, simulated) => {
+          handleVoiceCompleted(text, voiceSessionId, simulated);
           setUploadQueueVersion((version) => version + 1);
         }}
       />
@@ -529,6 +568,7 @@ export function HomePage({
           prepareError={pending.prepareError}
           preparing={pending.preparing}
           saving={saving}
+          simulated={pending.simulated}
           onClassChange={handleClassChange}
           onSave={handleSave}
           onCancel={handleCancel}

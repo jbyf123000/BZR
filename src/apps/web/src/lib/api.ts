@@ -18,6 +18,7 @@ import type {
   BackupCreateResult,
   DiagnosticSummary,
 } from "@bzr/shared";
+import type { ServiceHealth } from "./preferences";
 
 const BASE_URL = "/api";
 
@@ -271,4 +272,20 @@ export const api = {
       method: "POST",
     }),
   getDiagnosticSummary: () => request<DiagnosticSummary>("/diagnostics/summary"),
+
+  getHealth: async (): Promise<ServiceHealth> => {
+    const res = await fetch(`${BASE_URL}/health`);
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      asr?: string;
+      textModel?: string;
+    } | null;
+    if (!res.ok || !json?.ok) {
+      throw new ApiClientError("服务状态不可用。", res.status);
+    }
+    return {
+      asr: json.asr === "volcano" ? "volcano" : "mock",
+      textModel: json.textModel === "doubao" ? "doubao" : "mock",
+    };
+  },
 };

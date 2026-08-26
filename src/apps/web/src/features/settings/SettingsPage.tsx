@@ -1,15 +1,21 @@
 import { useEffect, useState } from "react";
 import type { BackupStatus, DiagnosticSummary } from "@bzr/shared";
-import type { InputMode } from "../../lib/preferences";
+import type { InputMode, ServiceHealth } from "../../lib/preferences";
 import { api } from "../../lib/api";
 import "./SettingsPage.css";
 
 export function SettingsPage({
   defaultInputMode,
   onDefaultInputModeChange,
+  feedbackMode,
+  onFeedbackModeChange,
+  health,
 }: {
   defaultInputMode: InputMode;
   onDefaultInputModeChange: (mode: InputMode) => void;
+  feedbackMode: boolean;
+  onFeedbackModeChange: (enabled: boolean) => void;
+  health: ServiceHealth | null;
 }) {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
@@ -120,6 +126,50 @@ export function SettingsPage({
             <span>
               <strong>文字输入</strong>
               <small>进入首页后直接聚焦文字记录框</small>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section className="settings-section" aria-labelledby="feedback-setting-title">
+        <div className="settings-section__heading">
+          <div>
+            <h2 id="feedback-setting-title">试用反馈模式</h2>
+            <p>仅此模式允许模拟识别和模拟整理，页面会持续提示。正式记录请关闭并使用真实服务。</p>
+          </div>
+          <span className="setting-status">
+            {health
+              ? `识别 ${health.asr === "volcano" ? "真实" : "模拟"} · 整理 ${health.textModel === "doubao" ? "真实" : "模拟"}`
+              : "服务状态未知"}
+          </span>
+        </div>
+        <div className="setting-options" role="radiogroup" aria-label="试用反馈模式">
+          <label className={feedbackMode ? "setting-option setting-option--selected" : "setting-option"}>
+            <input
+              type="radio"
+              name="feedback-mode"
+              value="on"
+              checked={feedbackMode}
+              onChange={() => onFeedbackModeChange(true)}
+            />
+            <span className="setting-option__symbol" aria-hidden="true">试</span>
+            <span>
+              <strong>开启</strong>
+              <small>允许 mock，页面提示当前为模拟结果</small>
+            </span>
+          </label>
+          <label className={!feedbackMode ? "setting-option setting-option--selected" : "setting-option"}>
+            <input
+              type="radio"
+              name="feedback-mode"
+              value="off"
+              checked={!feedbackMode}
+              onChange={() => onFeedbackModeChange(false)}
+            />
+            <span className="setting-option__symbol" aria-hidden="true">正</span>
+            <span>
+              <strong>关闭</strong>
+              <small>正式记录，模拟识别和模拟整理不可用</small>
             </span>
           </label>
         </div>

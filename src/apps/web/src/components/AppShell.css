@@ -13,6 +13,16 @@
   padding-bottom: calc(68px + var(--safe-area-bottom));
 }
 
+.app-service-notice {
+  margin: 16px clamp(16px, 4vw, 40px) 0;
+}
+
+.page-alert--notice {
+  color: var(--color-yellow-dark);
+  background: #fff8e1;
+  border-color: #f0d78c;
+}
+
 .app-bottom-nav {
   position: fixed;
   inset: auto 0 0;

@@ -29,7 +29,7 @@ export function UploadQueue({
   onUploaded,
   refreshKey,
 }: {
-  onUploaded: (transcript: string, voiceSessionId: string) => void;
+  onUploaded: (transcript: string, voiceSessionId: string, simulated: boolean) => void;
   refreshKey: number;
 }) {
   const [items, setItems] = useState<QueuedRecording[]>([]);
@@ -64,7 +64,7 @@ export function UploadQueue({
     setBusyId(item.id);
     try {
       const result = await uploadRecording(item);
-      onUploaded(result.transcript, result.voiceSessionId);
+      onUploaded(result.transcript, result.voiceSessionId, result.simulated);
     } catch {
       // 失败保留在列表
     } finally {

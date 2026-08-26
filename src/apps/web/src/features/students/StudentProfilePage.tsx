@@ -8,9 +8,13 @@ import "./StudentProfilePage.css";
 
 export function StudentProfilePage({
   student,
+  feedbackMode,
+  textModelMock,
   onBack,
 }: {
   student: Student;
+  feedbackMode: boolean;
+  textModelMock: boolean;
   onBack: () => void;
 }) {
   const [classmates, setClassmates] = useState<Student[]>([student]);
@@ -106,7 +110,7 @@ export function StudentProfilePage({
         </dl>
       </section>
       <RecordTimeline studentId={student.id} students={classmates} onRecordsChange={setTimelineRecords} onSelectionChange={setSelectedRecordIds} onRangeChange={setTimelineRange} />
-      <QueryPanel studentId={student.id} records={timelineRecords} selectedRecordIds={selectedRecordIds} timeRange={timelineRange} />
+      <QueryPanel studentId={student.id} records={timelineRecords} selectedRecordIds={selectedRecordIds} timeRange={timelineRange} feedbackMode={feedbackMode} textModelMock={textModelMock} />
       <ReminderPanel studentId={student.id} recordId={selectedRecordIds.length === 1 ? selectedRecordIds[0] : undefined} />
     </main>
   );

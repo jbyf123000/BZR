@@ -3,6 +3,7 @@ import type { VoiceRecorderState } from "./types";
 
 interface VoiceButtonProps {
   state: VoiceRecorderState;
+  disabled?: boolean;
   onPressStart: () => void;
   onPressEnd: () => void;
   onCancel: () => void;
@@ -10,6 +11,7 @@ interface VoiceButtonProps {
 
 export function VoiceButton({
   state,
+  disabled = false,
   onPressStart,
   onPressEnd,
   onCancel,
@@ -17,12 +19,14 @@ export function VoiceButton({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handlePointerDown = (e: React.PointerEvent) => {
+    if (disabled) return;
     e.preventDefault();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     timerRef.current = setTimeout(onPressStart, 0);
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    if (disabled) return;
     e.preventDefault();
     if (timerRef.current) {
       clearTimeout(timerRef.current);
@@ -32,6 +36,7 @@ export function VoiceButton({
   };
 
   const handlePointerCancel = (e: React.PointerEvent) => {
+    if (disabled) return;
     e.preventDefault();
     if (timerRef.current) {
       clearTimeout(timerRef.current);
@@ -40,13 +45,14 @@ export function VoiceButton({
     onCancel();
   };
 
-  const buttonText = getButtonText(state);
-  const buttonClass = getButtonClass(state);
+  const buttonText = disabled ? "模拟识别已停用" : getButtonText(state);
+  const buttonClass = `${getButtonClass(state)}${disabled ? " voice-button--disabled" : ""}`;
 
   return (
     <div className="voice-button-wrapper">
       <button
         className={buttonClass}
+        disabled={disabled}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}

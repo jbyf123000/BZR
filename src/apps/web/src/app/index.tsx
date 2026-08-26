@@ -9,8 +9,12 @@ import { HomePage } from "../features/voice/HomePage";
 import { api, ApiClientError, setAuthExpiredHandler } from "../lib/api";
 import {
   getDefaultInputMode,
+  getFeedbackMode,
+  mockPageNotice,
   saveDefaultInputMode,
+  saveFeedbackMode,
   type InputMode,
+  type ServiceHealth,
 } from "../lib/preferences";
 import "./App.css";
 
@@ -28,6 +32,9 @@ export function App() {
   const [defaultInputMode, setDefaultInputMode] = useState<InputMode>(() =>
     getDefaultInputMode(),
   );
+  const [feedbackMode, setFeedbackMode] = useState(() => getFeedbackMode());
+  const [health, setHealth] = useState<ServiceHealth | null>(null);
+
 
   const checkSession = useCallback(async () => {
     setAuth({ status: "checking" });
@@ -66,6 +73,29 @@ export function App() {
     return () => setAuthExpiredHandler(null);
   }, [auth.status]);
 
+  useEffect(() => {
+    let active = true;
+    void api
+      .getHealth()
+      .then((result) => {
+        if (active) setHealth(result);
+      })
+      .catch(() => {
+        if (active) setHealth(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [auth.status]);
+
+  const handleFeedbackModeChange = (enabled: boolean) => {
+    setFeedbackMode(enabled);
+    saveFeedbackMode(enabled);
+  };
+
+  const notice = health ? mockPageNotice(health, feedbackMode) : null;
+
+
   const handleModeChange = (mode: InputMode) => {
     setDefaultInputMode(mode);
     saveDefaultInputMode(mode);
@@ -101,6 +131,7 @@ export function App() {
       <AppShell
         activePage={page}
         displayName={auth.displayName}
+        notice={notice}
         onNavigate={(next) => {
           setPage(next);
           setSelectedStudent(null);
@@ -117,6 +148,9 @@ export function App() {
         {page === "home" && (
           <HomePage
             defaultInputMode={defaultInputMode}
+            feedbackMode={feedbackMode}
+            asrMock={health?.asr === "mock"}
+            textModelMock={health?.textModel === "mock"}
             onOpenStudents={() => setPage("students")}
           />
         )}
@@ -124,6 +158,8 @@ export function App() {
           (selectedStudent ? (
             <StudentProfilePage
               student={selectedStudent}
+              feedbackMode={feedbackMode}
+              textModelMock={health?.textModel === "mock"}
               onBack={() => setSelectedStudent(null)}
             />
           ) : (
@@ -135,6 +171,9 @@ export function App() {
           <SettingsPage
             defaultInputMode={defaultInputMode}
             onDefaultInputModeChange={handleModeChange}
+            feedbackMode={feedbackMode}
+            onFeedbackModeChange={handleFeedbackModeChange}
+            health={health}
           />
         )}
       </AppShell>

@@ -59,14 +59,14 @@ export async function uploadRecording(
 
 // 应用启动时恢复待上传项，逐个重试
 export async function retryPendingUploads(
-  onUploaded?: (transcript: string, voiceSessionId: string) => void,
+  onUploaded?: (transcript: string, voiceSessionId: string, simulated: boolean) => void,
 ): Promise<void> {
   const items = await getAllRecordings();
   for (const item of items) {
     if (item.status === "pending" || item.status === "failed") {
       try {
         const result = await uploadRecording(item);
-        onUploaded?.(result.transcript, result.voiceSessionId);
+        onUploaded?.(result.transcript, result.voiceSessionId, result.simulated);
       } catch {
         // 失败保留在队列，由 UI 提示重试
       }

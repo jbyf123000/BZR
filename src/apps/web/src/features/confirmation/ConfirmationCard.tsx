@@ -53,6 +53,7 @@ export function ConfirmationCard({
   prepareError,
   preparing,
   saving,
+  simulated,
   onClassChange,
   onSave,
   onCancel,
@@ -65,6 +66,7 @@ export function ConfirmationCard({
   prepareError: string | null;
   preparing: boolean;
   saving: boolean;
+  simulated?: boolean;
   onClassChange: (classId: string) => void;
   onSave: (values: ConfirmationCardValues) => Promise<void>;
   onCancel: () => void;
@@ -185,6 +187,12 @@ export function ConfirmationCard({
           {prepareError && (
             <div className="form-error" role="alert">
               {prepareError}
+            </div>
+          )}
+
+          {simulated && (
+            <div className="confirmation-card__hint" role="status">
+              当前转写为模拟结果，仅供试用反馈，请勿当作真实识别写入正式记录。
             </div>
           )}
 

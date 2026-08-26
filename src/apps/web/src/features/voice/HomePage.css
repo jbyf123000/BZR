@@ -97,6 +97,11 @@
 .voice-button--recording { background: var(--color-danger); box-shadow: 0 8px 24px rgba(229, 57, 53, 0.24); animation: pulse 1.5s ease-in-out infinite; }
 .voice-button--success { background: var(--color-success); }
 .voice-button--error { background: var(--color-danger); }
+.voice-button--disabled,
+.voice-button--disabled:hover {
+  background: var(--color-border-strong);
+  cursor: not-allowed;
+}
 .voice-button__text { pointer-events: none; }
 
 @keyframes pulse {

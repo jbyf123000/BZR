@@ -16,12 +16,14 @@ const navigation: Array<{
 export function AppShell({
   activePage,
   displayName,
+  notice,
   children,
   onNavigate,
   onLogout,
 }: {
   activePage: AppPage;
   displayName: string;
+  notice?: { tone: "feedback" | "block"; text: string } | null;
   children: ReactNode;
   onNavigate: (page: AppPage) => void;
   onLogout: () => Promise<void>;
@@ -53,7 +55,17 @@ export function AppShell({
         </div>
       </aside>
 
-      <div className="app-workspace">{children}</div>
+      <div className="app-workspace">
+        {notice && (
+          <div
+            className={`app-service-notice page-alert${notice.tone === "feedback" ? " page-alert--notice" : ""}`}
+            role={notice.tone === "block" ? "alert" : "status"}
+          >
+            {notice.text}
+          </div>
+        )}
+        {children}
+      </div>
 
       <nav className="app-bottom-nav" aria-label="主要导航">
         <Navigation activePage={activePage} onNavigate={onNavigate} />
