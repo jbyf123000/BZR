@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
 import Fastify from "fastify";
-import { LOG_REDACT_PATHS, createAppLoggerOptions, createLogStream } from "../src/shared/log.js";
+import { LOG_REDACT_PATHS, createAppLoggerOptions, createLogStream, scanLogLines } from "../src/shared/log.js";
 import { registerSecurityHeaders } from "../src/shared/security-headers.js";
 
 const dirs: string[] = [];
@@ -77,5 +77,19 @@ describe("Phase 6 logging", () => {
     assert.equal(response.headers["referrer-policy"], "no-referrer");
     assert.equal(response.headers["x-request-id"], "req_test_1");
     await app.close();
+  });
+
+  test("Phase 6 scanLogLines 按 code 与 requestId 过滤并忽略非 JSON", () => {
+    const text = [
+      "not-json",
+      JSON.stringify({ code: "BACKUP_OK", requestId: "req_1", level: 30 }),
+      JSON.stringify({ code: "BACKUP_CHECKSUM", requestId: "req_2", level: 50 }),
+      JSON.stringify({ code: "BACKUP_OK", requestId: "req_3", level: 30 }),
+    ].join("\n");
+    const byCode = scanLogLines(text, { code: "BACKUP_OK" });
+    assert.equal(byCode.length, 2);
+    const byReq = scanLogLines(text, { requestId: "req_2" });
+    assert.equal(byReq.length, 1);
+    assert.equal(byReq[0]?.code, "BACKUP_CHECKSUM");
   });
 });

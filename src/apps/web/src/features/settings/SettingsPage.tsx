@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { BackupStatus } from "@bzr/shared";
+import type { BackupStatus, DiagnosticSummary } from "@bzr/shared";
 import type { InputMode } from "../../lib/preferences";
 import { api } from "../../lib/api";
 import "./SettingsPage.css";
@@ -17,6 +17,7 @@ export function SettingsPage({
   const [backup, setBackup] = useState<BackupStatus | null>(null);
   const [backingUp, setBackingUp] = useState(false);
   const [backupError, setBackupError] = useState("");
+  const [diagnostics, setDiagnostics] = useState<DiagnosticSummary | null>(null);
 
   const loadBackup = async () => {
     try {
@@ -24,6 +25,11 @@ export function SettingsPage({
       setBackupError("");
     } catch (requestError) {
       setBackupError(requestError instanceof Error ? requestError.message : "备份状态加载失败。");
+    }
+    try {
+      setDiagnostics(await api.getDiagnosticSummary());
+    } catch {
+      setDiagnostics(null);
     }
   };
 
@@ -150,6 +156,20 @@ export function SettingsPage({
           {backingUp ? "备份中..." : "立即备份"}
         </button>
         {backupError && <div className="form-error" role="alert">{backupError}</div>}
+      </section>
+
+      <section className="settings-section settings-section--export" aria-labelledby="diag-setting-title">
+        <div className="settings-section__heading">
+          <div>
+            <h2 id="diag-setting-title">最近问题</h2>
+            <p>只显示错误码和阶段，不含转写、Cookie 或密钥。可用 <code>npm run query-logs --workspace apps/api -- --code CODE</code> 过滤日志。</p>
+          </div>
+        </div>
+        <p className="settings-export-meta">
+          {diagnostics
+            ? `失败 ${diagnostics.errorCount} 次。${diagnostics.byCode.slice(0, 5).map((item) => `${item.code}×${item.count}`).join("，") || "暂无事件。"}`
+            : "诊断摘要暂不可用。"}
+        </p>
       </section>
 
       <section className="settings-note">

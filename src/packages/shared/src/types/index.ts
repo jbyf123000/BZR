@@ -291,6 +291,23 @@ export interface BackupCreateResult {
   dryRun: boolean;
 }
 
+export interface DiagnosticEventView {
+  at: string;
+  code: string;
+  level: "info" | "warn" | "error";
+  stage: string;
+  outcome: "ok" | "fail";
+  durationMs?: number;
+  requestId?: string;
+  statusCode?: number;
+}
+
+export interface DiagnosticSummary {
+  errorCount: number;
+  recent: DiagnosticEventView[];
+  byCode: Array<{ code: string; count: number }>;
+}
+
 export interface RecordTimelinePage {
   items: StudentRecord[];
   nextCursor: string | null;

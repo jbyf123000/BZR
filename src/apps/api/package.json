@@ -13,6 +13,7 @@
     "db:seed": "tsx src/db/seed.ts",
     "backup": "tsx src/scripts/backup.ts",
     "restore": "tsx src/scripts/restore.ts",
+    "query-logs": "tsx src/scripts/query-logs.ts",
     "test": "node --import tsx --test test/**/*.test.ts",
     "scan:secrets": "node scripts/scan-secrets.mjs"
   },

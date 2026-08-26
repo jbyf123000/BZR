@@ -5,9 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 import type { BackupCreateResult, BackupStatus } from "@bzr/shared";
 import config from "../../config/index.js";
 import { getDatabaseFilePath, getDb } from "../../db/index.js";
+import { recordDiagnostic } from "../../shared/diagnostics.js";
 
 const BACKUP_SCHEMA_VERSION = 1;
-const BACKUP_ID_RE = /^backup-\d{8}T\d{6}Z$/;
+const BACKUP_ID_RE = /^backup-\d{8}T\d{9}Z-[0-9a-f]{4}$/;
 
 export class BackupError extends Error {
   constructor(
@@ -60,8 +61,9 @@ function sqliteLiteral(filePath: string): string {
 }
 
 function newBackupId(at = new Date()): string {
-  const iso = at.toISOString().replaceAll("-", "").replaceAll(":", "");
-  return `backup-${iso.slice(0, 15)}Z`;
+  const stamp = at.toISOString().replaceAll("-", "").replaceAll(":", "").replace(".", "");
+  const suffix = Math.random().toString(16).slice(2, 6).padEnd(4, "0");
+  return `backup-${stamp}-${suffix}`;
 }
 
 function countTables(db: DatabaseSync): Record<string, number> {
@@ -129,82 +131,125 @@ function assertIntegrity(dbPath: string): string {
 function readManifest(dir: string): BackupManifest {
   const manifestPath = path.join(dir, "manifest.json");
   if (!fs.existsSync(manifestPath)) throw new BackupError("BACKUP_MANIFEST_MISSING", "备份缺少 manifest.json。");
-  const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  if (typeof parsed !== "object" || parsed === null) throw new BackupError("BACKUP_MANIFEST_INVALID", "备份清单无效。");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  } catch {
+    throw new BackupError("BACKUP_MANIFEST_INVALID", "备份清单无效。");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new BackupError("BACKUP_MANIFEST_INVALID", "备份清单无效。");
+  }
+  if (
+    !("backupId" in parsed) || typeof parsed.backupId !== "string" ||
+    !("generatedAt" in parsed) || typeof parsed.generatedAt !== "string" ||
+    !("sqlite" in parsed) || typeof parsed.sqlite !== "object" || parsed.sqlite === null
+  ) {
+    throw new BackupError("BACKUP_MANIFEST_INVALID", "备份清单无效。");
+  }
   return parsed as BackupManifest;
 }
 
 export function createBackup(input: { targetDir?: string; dryRun?: boolean } = {}): BackupRunResult {
+  const started = Date.now();
   const generatedAt = new Date().toISOString();
   const backupId = newBackupId();
   const parent = input.targetDir ? path.resolve(input.targetDir) : config.BACKUP_DIR;
-  const counts = countTables(getDb());
-  const audio = audioEntries(config.AUDIO_STORAGE_DIR);
-
-  if (input.dryRun) {
-    return {
-      backupId,
-      generatedAt,
-      schemaVersion: BACKUP_SCHEMA_VERSION,
-      appVersion: config.APP_VERSION,
-      sqliteBytes: 0,
-      audioFiles: audio.length,
-      dryRun: true,
-      directory: null,
-    };
-  }
-
-  fs.mkdirSync(parent, { recursive: true });
-  const finalDir = path.join(parent, backupId);
-  const partialDir = `${finalDir}.partial`;
-  if (fs.existsSync(finalDir) || fs.existsSync(partialDir)) {
-    throw new BackupError("BACKUP_EXISTS", "备份目录已存在。");
-  }
-
-  fs.mkdirSync(partialDir, { recursive: true });
-  const sqliteFile = path.join(partialDir, "app.db");
-  const audioDir = path.join(partialDir, "audio");
   try {
-    writeSqliteSnapshot(sqliteFile);
-    if (!fs.existsSync(sqliteFile) || fs.statSync(sqliteFile).size === 0) {
-      throw new BackupError("BACKUP_EMPTY", "备份数据库为空，已拒绝。");
+    const counts = countTables(getDb());
+    const audio = audioEntries(config.AUDIO_STORAGE_DIR);
+    if (input.dryRun) {
+      recordDiagnostic({
+        at: generatedAt,
+        code: "BACKUP_DRY_RUN",
+        level: "info",
+        stage: "backup.create",
+        outcome: "ok",
+        durationMs: Date.now() - started,
+        message: "backup dry-run completed",
+      });
+      return {
+        backupId,
+        generatedAt,
+        schemaVersion: BACKUP_SCHEMA_VERSION,
+        appVersion: config.APP_VERSION,
+        sqliteBytes: 0,
+        audioFiles: audio.length,
+        dryRun: true,
+        directory: null,
+      };
     }
-    assertIntegrity(sqliteFile);
-    const sqliteHash = sha256File(sqliteFile);
-    fs.mkdirSync(audioDir, { recursive: true });
-    for (const entry of audio) {
-      const from = path.join(config.AUDIO_STORAGE_DIR, ...entry.relativePath.split("/"));
-      const to = path.join(audioDir, ...entry.relativePath.split("/"));
-      fs.mkdirSync(path.dirname(to), { recursive: true });
-      fs.copyFileSync(from, to);
-      const copied = sha256File(to);
-      if (copied.sha256 !== entry.sha256) throw new BackupError("BACKUP_CHECKSUM", "音频复制后校验和不匹配。");
+    fs.mkdirSync(parent, { recursive: true });
+    const finalDir = path.join(parent, backupId);
+    const partialDir = `${finalDir}.partial`;
+    if (fs.existsSync(finalDir) || fs.existsSync(partialDir)) {
+      throw new BackupError("BACKUP_EXISTS", "备份目录已存在。");
     }
-    const manifest: BackupManifest = {
-      schemaVersion: BACKUP_SCHEMA_VERSION,
-      backupId,
-      generatedAt,
-      appVersion: config.APP_VERSION,
-      sqlite: { fileName: "app.db", sha256: sqliteHash.sha256, bytes: sqliteHash.bytes },
-      audio,
-      counts,
-    };
-    fs.writeFileSync(path.join(partialDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-    fs.renameSync(partialDir, finalDir);
-    return {
-      backupId,
-      generatedAt,
-      schemaVersion: BACKUP_SCHEMA_VERSION,
-      appVersion: config.APP_VERSION,
-      sqliteBytes: sqliteHash.bytes,
-      audioFiles: audio.length,
-      dryRun: false,
-      directory: finalDir,
-    };
+    fs.mkdirSync(partialDir, { recursive: true });
+    const sqliteFile = path.join(partialDir, "app.db");
+    const audioDir = path.join(partialDir, "audio");
+    try {
+      writeSqliteSnapshot(sqliteFile);
+      if (!fs.existsSync(sqliteFile) || fs.statSync(sqliteFile).size === 0) {
+        throw new BackupError("BACKUP_EMPTY", "备份数据库为空，已拒绝。");
+      }
+      assertIntegrity(sqliteFile);
+      const sqliteHash = sha256File(sqliteFile);
+      fs.mkdirSync(audioDir, { recursive: true });
+      for (const entry of audio) {
+        const from = path.join(config.AUDIO_STORAGE_DIR, ...entry.relativePath.split("/"));
+        const to = path.join(audioDir, ...entry.relativePath.split("/"));
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.copyFileSync(from, to);
+        const copied = sha256File(to);
+        if (copied.sha256 !== entry.sha256) throw new BackupError("BACKUP_CHECKSUM", "音频复制后校验和不匹配。");
+      }
+      const manifest: BackupManifest = {
+        schemaVersion: BACKUP_SCHEMA_VERSION,
+        backupId,
+        generatedAt,
+        appVersion: config.APP_VERSION,
+        sqlite: { fileName: "app.db", sha256: sqliteHash.sha256, bytes: sqliteHash.bytes },
+        audio,
+        counts,
+      };
+      fs.writeFileSync(path.join(partialDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+      fs.renameSync(partialDir, finalDir);
+      recordDiagnostic({
+        at: generatedAt,
+        code: "BACKUP_OK",
+        level: "info",
+        stage: "backup.create",
+        outcome: "ok",
+        durationMs: Date.now() - started,
+        message: "backup completed",
+      });
+      return {
+        backupId,
+        generatedAt,
+        schemaVersion: BACKUP_SCHEMA_VERSION,
+        appVersion: config.APP_VERSION,
+        sqliteBytes: sqliteHash.bytes,
+        audioFiles: audio.length,
+        dryRun: false,
+        directory: finalDir,
+      };
+    } catch (error) {
+      fs.rmSync(partialDir, { recursive: true, force: true });
+      throw error instanceof BackupError ? error : new BackupError("BACKUP_FAILED", error instanceof Error ? error.message : "备份失败。");
+    }
   } catch (error) {
-    fs.rmSync(partialDir, { recursive: true, force: true });
-    if (error instanceof BackupError) throw error;
-    throw new BackupError("BACKUP_FAILED", error instanceof Error ? error.message : "备份失败。");
+    const code = error instanceof BackupError ? error.code : "BACKUP_FAILED";
+    recordDiagnostic({
+      at: new Date().toISOString(),
+      code,
+      level: "error",
+      stage: "backup.create",
+      outcome: "fail",
+      durationMs: Date.now() - started,
+      message: "backup failed",
+    });
+    throw error instanceof BackupError ? error : new BackupError("BACKUP_FAILED", error instanceof Error ? error.message : "备份失败。");
   }
 }
 
@@ -239,48 +284,81 @@ export function getBackupStatus(): BackupStatus {
 }
 
 export function restoreBackup(input: { sourceDir: string; targetDir: string; dryRun?: boolean }): RestoreResult {
-  const sourceDir = path.resolve(input.sourceDir);
-  const targetDir = path.resolve(input.targetDir);
-  const liveDb = getDatabaseFilePath();
-  if (liveDb !== ":memory:") {
-    const liveDir = path.dirname(path.resolve(liveDb));
-    if (targetDir === liveDir || targetDir === path.resolve(liveDb)) {
-      throw new BackupError("RESTORE_REFUSED_LIVE", "恢复目标不能是当前在线数据库路径。");
-    }
-  }
-  const manifest = readManifest(sourceDir);
-  const sqliteSource = path.join(sourceDir, manifest.sqlite.fileName);
-  if (!fs.existsSync(sqliteSource)) throw new BackupError("BACKUP_SQLITE_MISSING", "备份缺少 SQLite 文件。");
-  const sqliteHash = sha256File(sqliteSource);
-  if (sqliteHash.sha256 !== manifest.sqlite.sha256) throw new BackupError("BACKUP_CHECKSUM", "SQLite 校验和不匹配。");
-  for (const entry of manifest.audio) {
-    const file = path.join(sourceDir, "audio", ...entry.relativePath.split("/"));
-    if (!fs.existsSync(file)) throw new BackupError("BACKUP_AUDIO_MISSING", `备份缺少音频 ${entry.relativePath}。`);
-    const hash = sha256File(file);
-    if (hash.sha256 !== entry.sha256) throw new BackupError("BACKUP_CHECKSUM", `音频校验和不匹配：${entry.relativePath}`);
-  }
-  const integrityCheck = assertIntegrity(sqliteSource);
-  if (input.dryRun) {
-    return { dryRun: true, sourceId: manifest.backupId, targetDir: null, integrityCheck, counts: manifest.counts };
-  }
-  if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
-    throw new BackupError("RESTORE_TARGET_NOT_EMPTY", "恢复目标目录必须为空。");
-  }
-  fs.mkdirSync(targetDir, { recursive: true });
-  fs.copyFileSync(sqliteSource, path.join(targetDir, "app.db"));
-  const audioTarget = path.join(targetDir, "audio");
-  for (const entry of manifest.audio) {
-    const from = path.join(sourceDir, "audio", ...entry.relativePath.split("/"));
-    const to = path.join(audioTarget, ...entry.relativePath.split("/"));
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.copyFileSync(from, to);
-  }
-  const restored = new DatabaseSync(path.join(targetDir, "app.db"));
-  let counts: Record<string, number>;
+  const started = Date.now();
   try {
-    counts = countTables(restored);
-  } finally {
-    restored.close();
+    const sourceDir = path.resolve(input.sourceDir);
+    const targetDir = path.resolve(input.targetDir);
+    const liveDb = getDatabaseFilePath();
+    if (liveDb !== ":memory:") {
+      const liveDir = path.dirname(path.resolve(liveDb));
+      if (targetDir === liveDir || targetDir === path.resolve(liveDb)) {
+        throw new BackupError("RESTORE_REFUSED_LIVE", "恢复目标不能是当前在线数据库路径。");
+      }
+    }
+    const manifest = readManifest(sourceDir);
+    const sqliteSource = path.join(sourceDir, manifest.sqlite.fileName);
+    if (!fs.existsSync(sqliteSource)) throw new BackupError("BACKUP_SQLITE_MISSING", "备份缺少 SQLite 文件。");
+    const sqliteHash = sha256File(sqliteSource);
+    if (sqliteHash.sha256 !== manifest.sqlite.sha256) throw new BackupError("BACKUP_CHECKSUM", "SQLite 校验和不匹配。");
+    for (const entry of manifest.audio) {
+      const file = path.join(sourceDir, "audio", ...entry.relativePath.split("/"));
+      if (!fs.existsSync(file)) throw new BackupError("BACKUP_AUDIO_MISSING", `备份缺少音频 ${entry.relativePath}。`);
+      const hash = sha256File(file);
+      if (hash.sha256 !== entry.sha256) throw new BackupError("BACKUP_CHECKSUM", `音频校验和不匹配：${entry.relativePath}`);
+    }
+    const integrityCheck = assertIntegrity(sqliteSource);
+    if (input.dryRun) {
+      recordDiagnostic({
+        at: new Date().toISOString(),
+        code: "RESTORE_DRY_RUN",
+        level: "info",
+        stage: "backup.restore",
+        outcome: "ok",
+        durationMs: Date.now() - started,
+        message: "restore dry-run completed",
+      });
+      return { dryRun: true, sourceId: manifest.backupId, targetDir: null, integrityCheck, counts: manifest.counts };
+    }
+    if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
+      throw new BackupError("RESTORE_TARGET_NOT_EMPTY", "恢复目标目录必须为空。");
+    }
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.copyFileSync(sqliteSource, path.join(targetDir, "app.db"));
+    const audioTarget = path.join(targetDir, "audio");
+    for (const entry of manifest.audio) {
+      const from = path.join(sourceDir, "audio", ...entry.relativePath.split("/"));
+      const to = path.join(audioTarget, ...entry.relativePath.split("/"));
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(from, to);
+    }
+    const restored = new DatabaseSync(path.join(targetDir, "app.db"));
+    let counts: Record<string, number>;
+    try {
+      counts = countTables(restored);
+    } finally {
+      restored.close();
+    }
+    recordDiagnostic({
+      at: new Date().toISOString(),
+      code: "RESTORE_OK",
+      level: "info",
+      stage: "backup.restore",
+      outcome: "ok",
+      durationMs: Date.now() - started,
+      message: "restore completed",
+    });
+    return { dryRun: false, sourceId: manifest.backupId, targetDir, integrityCheck, counts };
+  } catch (error) {
+    const code = error instanceof BackupError ? error.code : "RESTORE_FAILED";
+    recordDiagnostic({
+      at: new Date().toISOString(),
+      code,
+      level: "error",
+      stage: "backup.restore",
+      outcome: "fail",
+      durationMs: Date.now() - started,
+      message: "restore failed",
+    });
+    throw error instanceof BackupError ? error : new BackupError("RESTORE_FAILED", error instanceof Error ? error.message : "恢复失败。");
   }
-  return { dryRun: false, sourceId: manifest.backupId, targetDir, integrityCheck, counts };
 }

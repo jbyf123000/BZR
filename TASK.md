@@ -16,13 +16,18 @@
 - `src/apps/api/src/modules/backup/**`
 - `src/apps/api/src/shared/log.ts`
 - `src/apps/api/src/shared/security-headers.ts`
+- `src/apps/api/src/shared/errors.ts`
+- `src/apps/api/src/shared/diagnostics.ts`
+- `src/apps/api/src/modules/diagnostics/**`
 - `src/apps/api/src/scripts/backup.ts`
 - `src/apps/api/src/scripts/restore.ts`
+- `src/apps/api/src/scripts/query-logs.ts`
 - `src/apps/api/src/server.ts`
 - `src/apps/api/src/modules/auth/middleware.ts`（401 后必须 return）
-- `src/apps/api/package.json`（backup/restore script，不新增依赖）
+- `src/apps/api/package.json`（backup/restore/query-logs script，不新增依赖）
 - `src/apps/api/test/phase6-backup.test.ts`
 - `src/apps/api/test/phase6-logging.test.ts`
+- `src/apps/api/test/phase6-diagnostics.test.ts`
 - `src/packages/shared/src/types/index.ts`
 - `src/packages/shared/src/schemas/index.ts`
 - `src/apps/web/src/lib/api.ts`
@@ -50,6 +55,8 @@
 - 音频清单带 sha256；恢复后校验
 - 日志 redact + 按大小轮转
 - 安全头：`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`X-Request-Id`
+- 结构化日志含 `code`、`requestId`、`stage`、`durationMs`；可用 query-logs 按 code/requestId 过滤
+- 未捕获异常不把堆栈或敏感字段返回给客户端
 
 ## 验证
 

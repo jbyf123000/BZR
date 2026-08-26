@@ -28,3 +28,15 @@ npm run restore --workspace apps/api -- --source .\data\backups\backup-XXXXXXXXT
 ## 应用内
 
 登录后可在设置页查看最近备份并触发备份。恢复没有 HTTP 接口。
+
+## 查日志
+
+日志是 JSON 行，可用错误码或 requestId 过滤：
+
+```powershell
+cd src
+npm run query-logs --workspace apps/api -- --code BACKUP_FAILED
+npm run query-logs --workspace apps/api -- --request-id req_xxx
+```
+
+设置页「最近问题」只显示错误码计数，不含正文。

@@ -14,8 +14,10 @@ import { voiceRoutes } from "./modules/voice/routes.js";
 import { registerVoiceWebSocket } from "./modules/voice/ws-gateway.js";
 import { exportRoutes } from "./modules/export/routes.js";
 import { backupRoutes } from "./modules/backup/routes.js";
+import { diagnosticRoutes } from "./modules/diagnostics/routes.js";
 import { createAppLoggerOptions } from "./shared/log.js";
 import { registerSecurityHeaders } from "./shared/security-headers.js";
+import { registerErrorHandler, registerRequestDiagnostics } from "./shared/errors.js";
 import { getBackupStatus } from "./modules/backup/service.js";
 
 async function buildServer() {
@@ -26,6 +28,8 @@ async function buildServer() {
     bodyLimit: 25 * 1024 * 1024,
   });
   registerSecurityHeaders(app);
+  registerRequestDiagnostics(app);
+  registerErrorHandler(app);
 
   await app.register(cors, {
     origin: config.WEB_ORIGIN,
@@ -48,7 +52,7 @@ async function buildServer() {
   await app.register(voiceRoutes);
   await app.register(exportRoutes);
   await app.register(backupRoutes);
-
+  await app.register(diagnosticRoutes);
   registerVoiceWebSocket(app);
 
   return app;

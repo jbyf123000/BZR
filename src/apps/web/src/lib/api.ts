@@ -16,6 +16,7 @@ import type {
   FullDataExport,
   BackupStatus,
   BackupCreateResult,
+  DiagnosticSummary,
 } from "@bzr/shared";
 
 const BASE_URL = "/api";
@@ -269,4 +270,5 @@ export const api = {
     request<BackupCreateResult>("/backup", {
       method: "POST",
     }),
+  getDiagnosticSummary: () => request<DiagnosticSummary>("/diagnostics/summary"),
 };

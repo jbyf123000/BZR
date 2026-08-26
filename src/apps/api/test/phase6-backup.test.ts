@@ -144,4 +144,50 @@ describe("Phase 6 backup", () => {
     const unknown = await app!.inject({ method: "POST", url: "/api/backup", headers, payload: { extra: true } });
     assert.equal(unknown.statusCode, 400);
   });
+
+  test("Phase 6 restore dry-run 不创建目标目录", () => {
+    fixture();
+    const created = createBackup();
+    const isolated = path.join(tmp, "dry-restore");
+    const restored = restoreBackup({ sourceDir: created.directory ?? "", targetDir: isolated, dryRun: true });
+    assert.equal(restored.dryRun, true);
+    assert.equal(fs.existsSync(isolated), false);
+  });
+
+  test("Phase 6 restore 拒绝非空目标且不覆盖已有文件", () => {
+    fixture();
+    const created = createBackup();
+    const isolated = path.join(tmp, "occupied");
+    fs.mkdirSync(isolated);
+    fs.writeFileSync(path.join(isolated, "keep.txt"), "keep");
+    assert.throws(
+      () => restoreBackup({ sourceDir: created.directory ?? "", targetDir: isolated }),
+      (error: unknown) => error instanceof BackupError && error.code === "RESTORE_TARGET_NOT_EMPTY",
+    );
+    assert.equal(fs.readFileSync(path.join(isolated, "keep.txt"), "utf8"), "keep");
+    assert.equal(fs.existsSync(path.join(isolated, "app.db")), false);
+  });
+
+  test("Phase 6 restore 缺清单、坏 JSON、缺库、校验失败、缺音频均稳定拒绝且不写目标", () => {
+    fixture();
+    const cases: Array<{ mutate: (dir: string) => void; code: string }> = [
+      { mutate: (dir) => { fs.rmSync(path.join(dir, "manifest.json")); }, code: "BACKUP_MANIFEST_MISSING" },
+      { mutate: (dir) => { fs.writeFileSync(path.join(dir, "manifest.json"), "{not-json"); }, code: "BACKUP_MANIFEST_INVALID" },
+      { mutate: (dir) => { fs.rmSync(path.join(dir, "app.db")); }, code: "BACKUP_SQLITE_MISSING" },
+      { mutate: (dir) => { fs.appendFileSync(path.join(dir, "app.db"), "tamper"); }, code: "BACKUP_CHECKSUM" },
+      { mutate: (dir) => { fs.rmSync(path.join(dir, "audio", "pending", "clip.pcm")); }, code: "BACKUP_AUDIO_MISSING" },
+      { mutate: (dir) => { fs.writeFileSync(path.join(dir, "audio", "pending", "clip.pcm"), "changed"); }, code: "BACKUP_CHECKSUM" },
+    ];
+    for (const item of cases) {
+      const created = createBackup();
+      const dir = created.directory ?? "";
+      item.mutate(dir);
+      const isolated = path.join(tmp, `reject-${item.code}-${Math.random().toString(16).slice(2)}`);
+      assert.throws(
+        () => restoreBackup({ sourceDir: dir, targetDir: isolated }),
+        (error: unknown) => error instanceof BackupError && error.code === item.code,
+      );
+      assert.equal(fs.existsSync(isolated), false);
+    }
+  });
 });

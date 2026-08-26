@@ -58,3 +58,26 @@ export function createLogStream(options?: { dir?: string; maxBytes?: number; kee
     },
   });
 }
+
+export function scanLogLines(
+  text: string,
+  filter: { code?: string; requestId?: string; level?: number } = {},
+): Array<Record<string, unknown>> {
+  const rows: Array<Record<string, unknown>> = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null) continue;
+    const row = parsed as Record<string, unknown>;
+    if (filter.code !== undefined && row.code !== filter.code) continue;
+    if (filter.requestId !== undefined && row.requestId !== filter.requestId) continue;
+    if (filter.level !== undefined && row.level !== filter.level) continue;
+    rows.push(row);
+  }
+  return rows;
+}
