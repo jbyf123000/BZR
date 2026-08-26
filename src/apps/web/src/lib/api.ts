@@ -14,6 +14,8 @@ import type {
   TalkCardResult,
   ParentMessageResult,
   FullDataExport,
+  BackupStatus,
+  BackupCreateResult,
 } from "@bzr/shared";
 
 const BASE_URL = "/api";
@@ -262,4 +264,9 @@ export const api = {
     }),
 
   exportAll: () => request<FullDataExport>("/export/all"),
+  getBackupStatus: () => request<BackupStatus>("/backup/status"),
+  createBackup: () =>
+    request<BackupCreateResult>("/backup", {
+      method: "POST",
+    }),
 };

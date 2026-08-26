@@ -274,6 +274,23 @@ export interface StudentDataExport extends DataExportMeta {
   reminders: unknown[];
 }
 
+export interface BackupStatus {
+  lastBackupId: string | null;
+  lastBackupAt: string | null;
+  stale: boolean;
+  backupCount: number;
+}
+
+export interface BackupCreateResult {
+  backupId: string;
+  generatedAt: string;
+  schemaVersion: number;
+  appVersion: string;
+  sqliteBytes: number;
+  audioFiles: number;
+  dryRun: boolean;
+}
+
 export interface RecordTimelinePage {
   items: StudentRecord[];
   nextCursor: string | null;

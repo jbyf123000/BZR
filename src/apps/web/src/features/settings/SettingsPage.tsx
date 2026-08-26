@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import type { BackupStatus } from "@bzr/shared";
 import type { InputMode } from "../../lib/preferences";
 import { api } from "../../lib/api";
 import "./SettingsPage.css";
@@ -13,6 +14,22 @@ export function SettingsPage({
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
   const [exportMeta, setExportMeta] = useState("");
+  const [backup, setBackup] = useState<BackupStatus | null>(null);
+  const [backingUp, setBackingUp] = useState(false);
+  const [backupError, setBackupError] = useState("");
+
+  const loadBackup = async () => {
+    try {
+      setBackup(await api.getBackupStatus());
+      setBackupError("");
+    } catch (requestError) {
+      setBackupError(requestError instanceof Error ? requestError.message : "备份状态加载失败。");
+    }
+  };
+
+  useEffect(() => {
+    void loadBackup();
+  }, []);
 
   const downloadExport = async () => {
     setExporting(true);
@@ -34,6 +51,19 @@ export function SettingsPage({
       setExportError(requestError instanceof Error ? requestError.message : "导出失败。");
     } finally {
       setExporting(false);
+    }
+  };
+
+  const runBackup = async () => {
+    setBackingUp(true);
+    setBackupError("");
+    try {
+      await api.createBackup();
+      await loadBackup();
+    } catch (requestError) {
+      setBackupError(requestError instanceof Error ? requestError.message : "备份失败。");
+    } finally {
+      setBackingUp(false);
     }
   };
 
@@ -103,9 +133,28 @@ export function SettingsPage({
         {exportMeta && <p className="settings-export-meta">{exportMeta}</p>}
       </section>
 
+      <section className="settings-section settings-section--export" aria-labelledby="backup-setting-title">
+        <div className="settings-section__heading">
+          <div>
+            <h2 id="backup-setting-title">数据备份</h2>
+            <p>一致性备份写入私有目录，不含把备份暴露为网址。恢复只能在隔离目录演练。</p>
+          </div>
+          <span className="setting-status">{backup?.stale === false ? "备份较新" : "需要备份"}</span>
+        </div>
+        <p className="settings-export-meta">
+          {backup?.lastBackupAt
+            ? `最近备份 ${backup.lastBackupId} · ${backup.lastBackupAt}（共 ${backup.backupCount} 份）`
+            : "尚无备份。"}
+        </p>
+        <button className="primary-button" type="button" disabled={backingUp} onClick={() => void runBackup()}>
+          {backingUp ? "备份中..." : "立即备份"}
+        </button>
+        {backupError && <div className="form-error" role="alert">{backupError}</div>}
+      </section>
+
       <section className="settings-note">
         <h2>隐私说明</h2>
-        <p>输入偏好只保存在当前浏览器，不包含密码、学生资料或录音内容。导出文件请保存在私有位置。</p>
+        <p>输入偏好只保存在当前浏览器，不包含密码、学生资料或录音内容。导出和备份文件请保存在私有位置。</p>
       </section>
     </main>
   );

@@ -1,90 +1,61 @@
-# TASK: Phase 5 UI 合同补洞 + Phase 6 版本化导出
+# TASK: Phase 6 数据保护（备份、恢复、日志、试用准备）
 
-## 角色与任务边界
+## 目标
 
-你现在是实现者。本轮补 Phase 5 已证明的前端合同漏洞，并交付 Phase 6 的第一段可审计能力：版本化全量 JSON 导出（含鉴权、引用一致性和设置页下载）。不要提交、暂存，不要扩大到备份/恢复/试用/真实模型/真实 ASR。
+在 `feat/phase6-data-protection` 上交付 Phase 6 可由代码证明的部分：一致性备份、隔离恢复、脱敏可轮转日志、设置页备份状态、运维与试用文档。一到两周真实试用不能由本任务执行，必须明确列为未完成。
 
-Phase 5 自动化验收收口（`docs/PHASE_5_AUTOMATED_ACCEPTANCE_RECORD.md`）保持原状，只允许追加本轮实际命令结果时另写 Phase 6 记录；不要改写 Phase 3/4/5 既有验收结论。
+已有版本化 JSON 导出（`bc49ccb`）保留，不重写。
 
-## 精确目标
+## 允许路径
 
-1. 时间线编辑只向 `PATCH /api/records/:id` 发送白名单字段，编辑成功不再被“未知字段”拒绝。
-2. 自定义日期未填完时不自动报错清空时间线；点“应用筛选”才校验。
-3. 切换学生或时间范围时清空近况/谈话卡/家校草稿，避免陈旧引用。
-4. 引用详情可展示 raw/normalized；提醒创建区明确是否关联当前选中记录。
-5. 全量导出带 `schemaVersion` / `generatedAt` / `appVersion`，覆盖 classes、students、records、record_students、reminders、voice_sessions；默认不内嵌音频、不含 `ai_logs`。
-6. 未登录不能导出；学生导出对未知 id 返回 404；导出只读、零写入。
-7. 设置页可下载全量 JSON。
-
-## 已核对的基线
-
-- `HEAD`：`51623e5`
-- Phase 5 功能：`85dad1d`
-- 工作区已有未提交 Phase 5 收口 diff，必须保留，不得回退。
-- Phase 5 后端 TASK 剩余 evidence 已由现有 `phase5-*.test.ts` 证明，不要重写那些用例。
-
-## 工作区保护（不得改、不得暂存、不得删除）
-
+- `TASK.md`
+- `src/.env.example`
 - `.gitignore`
-- `docs/PROJECT_STATUS.md`
-- `src/apps/web/vite.config.ts`
-- `AGENTS.md`
-- `docs/PHASE_2_3_ACCEPTANCE_TEST_RECORD.md`
-- `docs/PHASE_4_INDEPENDENT_REVIEW.md`
-- `docs/PHASE_5_AUTOMATED_ACCEPTANCE_RECORD.md`
-- `nul`
-- `src/apps/api/test/gateway-message-validate.test.ts`
-
-用户已有 Phase 5 收口 diff 只允许追加、禁止回退：
-
-- `src/apps/api/src/modules/records/routes.ts`
-- `src/apps/api/test/phase5-record-query.test.ts`
-- `src/apps/api/test/phase5-ai-generation.test.ts`
-- `src/apps/api/src/modules/reminders/service.ts`
-- `src/apps/api/test/phase5-reminders.test.ts`
-- `src/apps/api/test/phase5-ai-routes.test.ts`
-
-## 允许修改的路径
-
-### Phase 5 UI
-
-- `src/apps/web/src/features/records/RecordTimeline.tsx`
-- `src/apps/web/src/features/query/QueryPanel.tsx`
-- `src/apps/web/src/features/reminders/ReminderPanel.tsx`
-- `src/apps/web/src/features/reminders/ReminderPanel.css`
-
-### Phase 5 测试仅追加
-
-- `src/apps/api/test/phase5-ai-routes.test.ts`（谈话卡 `reviewPrompt` 断言）
-- `src/apps/api/test/phase5-record-query.test.ts`（timeline 365 天 production inject）
-
-### Phase 6 导出
-
+- `src/apps/api/src/config/index.ts`（仅非敏感 BACKUP_DIR/LOG_DIR/APP_VERSION/BACKUP_MAX_AGE_HOURS）
+- `src/apps/api/src/db/index.ts`（导出数据库路径，不改表结构）
+- `src/apps/api/src/modules/backup/**`
+- `src/apps/api/src/shared/log.ts`
+- `src/apps/api/src/shared/security-headers.ts`
+- `src/apps/api/src/scripts/backup.ts`
+- `src/apps/api/src/scripts/restore.ts`
+- `src/apps/api/src/server.ts`
+- `src/apps/api/src/modules/auth/middleware.ts`（401 后必须 return）
+- `src/apps/api/package.json`（backup/restore script，不新增依赖）
+- `src/apps/api/test/phase6-backup.test.ts`
+- `src/apps/api/test/phase6-logging.test.ts`
 - `src/packages/shared/src/types/index.ts`
 - `src/packages/shared/src/schemas/index.ts`
-- `src/apps/api/src/modules/export/service.ts`
-- `src/apps/api/src/modules/export/routes.ts`（仅当现有 handler 不够）
-- `src/apps/api/test/phase6-export.test.ts`（新增）
 - `src/apps/web/src/lib/api.ts`
 - `src/apps/web/src/features/settings/SettingsPage.tsx`
 - `src/apps/web/src/features/settings/SettingsPage.css`
-- `src/.env.example`（仅非敏感 `APP_VERSION`）
-- `docs/PHASE_6_EXPORT_ACCEPTANCE_RECORD.md`（新增，只记本轮命令结果）
-- `TASK.md`
+- `docs/operations/**`
+- `docs/trial/**`
+- `docs/PROJECT_STATUS.md`
+- `docs/PHASE_6_DATA_PROTECTION_RECORD.md`
 
-## 明确排除
+## 禁止
 
-- 备份、恢复、校验和、隔离演练、日志脱敏/轮转、HTTPS/安全头、试用清单
-- 真实文本模型、Volcano ASR、iPhone/PWA 真机
-- 确认卡片 `reminderDrafts`（Phase 4 安全边界保持空数组）
-- 数据库表结构、鉴权实现、npm 依赖、`.env`、public API 路由路径变更
-- 自动发送、诊断、把生成结果写回 records
+- 新增 npm 依赖、改 `.env`、改表结构、改现有业务路由合同
+- 覆盖原库恢复、把备份目录配成 Web 静态路径
+- 日志写密码/Cookie/完整转写/音频/密钥
+- 真实试用数据采集、真实学生数据
+- 不提交 `nul`、不把本机 Tailscale hostname 写入仓库
 
-## 验证命令
+## 必须行为
 
-在 `src/` 逐条：
+- SQLite 用 `VACUUM INTO`，禁止复制正在写入的裸 db/wal
+- 备份失败不得留下可被当成成功的空目录/空 db
+- 恢复只写入调用方指定的隔离目录；拒绝目标等于当前 DATABASE_URL
+- `--dry-run` 不写目标文件
+- 音频清单带 sha256；恢复后校验
+- 日志 redact + 按大小轮转
+- 安全头：`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`X-Request-Id`
 
-```powershell
+## 验证
+
+在 `src/`：
+
+```
 npm --workspace apps/api test
 npm run build
 npm run lint
@@ -92,14 +63,4 @@ npm run test --workspaces
 npm --workspace apps/api run scan:secrets
 ```
 
-根目录：
-
-```powershell
-git diff --check
-git status --short
-git diff --name-only
-```
-
-## 回滚
-
-只回退本任务允许路径。不得回退用户其他未提交工作或既有 Phase 3/4/5 验收文档。
+根目录：`git diff --check`

@@ -12,6 +12,8 @@ const env = {
   APP_PORT: Number(process.env.APP_PORT ?? 3001),
   APP_BASE_URL: process.env.APP_BASE_URL ?? "http://localhost:3001",
   WEB_ORIGIN: process.env.WEB_ORIGIN ?? "http://localhost:5173",
+  APP_VERSION: process.env.APP_VERSION ?? "0.1.0",
+  BACKUP_MAX_AGE_HOURS: Number(process.env.BACKUP_MAX_AGE_HOURS ?? 26),
 
   get DATABASE_URL(): string {
     const raw = process.env.DATABASE_URL ?? "file:./data/app.db";
@@ -27,6 +29,12 @@ const env = {
       projectRoot,
       process.env.AUDIO_STORAGE_DIR ?? "./data/audio",
     );
+  },
+  get BACKUP_DIR(): string {
+    return path.resolve(projectRoot, process.env.BACKUP_DIR ?? "./data/backups");
+  },
+  get LOG_DIR(): string {
+    return path.resolve(projectRoot, process.env.LOG_DIR ?? "./data/logs");
   },
 
   AUTH_SINGLE_USER_PASSWORD:

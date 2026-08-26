@@ -619,3 +619,5 @@ export function parseReminderListQuery(value: unknown): { studentId?: string; st
 }
 
 export const EXPORT_SCHEMA_VERSION = 1;
+
+export const BACKUP_SCHEMA_VERSION = 1;

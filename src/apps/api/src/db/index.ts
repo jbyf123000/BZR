@@ -18,6 +18,10 @@ function resolveDbPath(): string {
   return path.resolve(__dirname, cleaned);
 }
 
+export function getDatabaseFilePath(): string {
+  return resolveDbPath();
+}
+
 let dbInstance: DatabaseSync | null = null;
 
 export function getDb(): DatabaseSync {

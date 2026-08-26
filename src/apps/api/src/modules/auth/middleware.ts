@@ -11,5 +11,6 @@ export async function requireAuth(
       ok: false,
       error: { code: "UNAUTHORIZED", message: "未登录或登录已过期。" },
     });
+    return;
   }
 }

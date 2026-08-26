@@ -13,15 +13,19 @@ import { aiRoutes } from "./modules/ai/routes.js";
 import { voiceRoutes } from "./modules/voice/routes.js";
 import { registerVoiceWebSocket } from "./modules/voice/ws-gateway.js";
 import { exportRoutes } from "./modules/export/routes.js";
+import { backupRoutes } from "./modules/backup/routes.js";
+import { createAppLoggerOptions } from "./shared/log.js";
+import { registerSecurityHeaders } from "./shared/security-headers.js";
+import { getBackupStatus } from "./modules/backup/service.js";
 
 async function buildServer() {
   const app = Fastify({
-    logger: {
-      level: "info",
-    },
-    // 音频 base64 上传可能较大，放宽到 25MB
+    logger: createAppLoggerOptions(),
+    requestIdHeader: "x-request-id",
+    genReqId: () => `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     bodyLimit: 25 * 1024 * 1024,
   });
+  registerSecurityHeaders(app);
 
   await app.register(cors, {
     origin: config.WEB_ORIGIN,
@@ -43,6 +47,7 @@ async function buildServer() {
   await app.register(aiRoutes);
   await app.register(voiceRoutes);
   await app.register(exportRoutes);
+  await app.register(backupRoutes);
 
   registerVoiceWebSocket(app);
 
@@ -51,8 +56,11 @@ async function buildServer() {
 
 async function main() {
   initDb();
-
   const app = await buildServer();
+  const backup = getBackupStatus();
+  if (backup.stale) {
+    app.log.warn({ code: "BACKUP_STALE", lastBackupAt: backup.lastBackupAt }, "最近备份缺失或过期。");
+  }
 
   try {
     await app.listen({ port: config.APP_PORT, host: "0.0.0.0" });

@@ -11,6 +11,8 @@
     "lint": "tsc --noEmit",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
+    "backup": "tsx src/scripts/backup.ts",
+    "restore": "tsx src/scripts/restore.ts",
     "test": "node --import tsx --test test/**/*.test.ts",
     "scan:secrets": "node scripts/scan-secrets.mjs"
   },
