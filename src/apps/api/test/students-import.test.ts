@@ -120,11 +120,39 @@ describe("student import", () => {
     assert.equal(counted.n, 1);
   });
 
-  test("非 JSON 走 complete，preview 仍不写库", async () => {
+  test("空格逗号分号分隔名单不调模型", async () => {
+    const cls = createClass("测试班");
+    let called = false;
+    const complete = async () => {
+      called = true;
+      return "{}";
+    };
+    const space = await previewStudentImport({
+      classId: cls.id,
+      text: "赵六 钱七",
+      complete,
+    });
+    const comma = await previewStudentImport({
+      classId: cls.id,
+      text: "赵六,钱七，孙八",
+      complete,
+    });
+    const semi = await previewStudentImport({
+      classId: cls.id,
+      text: "赵六;钱七；孙八",
+      complete,
+    });
+    assert.equal(called, false);
+    assert.deepEqual(space.drafts.map((item) => item.name), ["赵六", "钱七"]);
+    assert.deepEqual(comma.drafts.map((item) => item.name), ["赵六", "钱七", "孙八"]);
+    assert.deepEqual(semi.drafts.map((item) => item.name), ["赵六", "钱七", "孙八"]);
+  });
+
+  test("叙述句走 complete，preview 仍不写库", async () => {
     const cls = createClass("测试班");
     const result = await previewStudentImport({
       classId: cls.id,
-      text: "赵六 钱七",
+      text: "请把高一三班的赵六和钱七加进名单谢谢。",
       complete: async (input) => {
         assert.equal(input.task, "student_import");
         assert.equal(input.images, undefined);

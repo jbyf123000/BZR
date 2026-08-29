@@ -57,6 +57,27 @@ function markExisting(
   }));
 }
 
+function tryParseDelimitedNames(text: string): Array<{
+  name: string;
+  gender: string | null;
+  studentNo: string | null;
+  aliases: string[];
+}> | null {
+  const parts = text
+    .split(/[\s,，;；]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts.length > 80) return null;
+  if (parts.some((part) => part.length > 8 || /[。！？]/.test(part))) return null;
+  return parts.map((name) => ({
+    name,
+    gender: null,
+    studentNo: null,
+    aliases: [],
+  }));
+}
+
 export async function previewStudentImport(input: {
   classId: string;
   text: string;
@@ -101,7 +122,7 @@ export async function previewStudentImport(input: {
   }
 
   if (text && !input.image) {
-    const direct = tryParseDirectStudentJson(text);
+    const direct = tryParseDirectStudentJson(text) ?? tryParseDelimitedNames(text);
     if (direct) {
       return { drafts: markExisting(input.classId, direct) };
     }

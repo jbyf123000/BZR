@@ -395,7 +395,7 @@ function BatchImportForm({
               value={text}
               onChange={(event) => setText(event.target.value)}
               rows={6}
-              placeholder="每行一个姓名，或从表格复制"
+              placeholder="空格、逗号、分号或换行都可以，例如：张三 李四，王五"
             />
           </label>
           <label className="field">
