@@ -7,6 +7,10 @@
   display: none;
 }
 
+.app-sidebar__toggle {
+  display: none;
+}
+
 .app-workspace {
   min-height: 100vh;
   min-height: 100dvh;
@@ -19,8 +23,8 @@
 
 .page-alert--notice {
   color: var(--color-yellow-dark);
-  background: #fff8e1;
-  border-color: #f0d78c;
+  background: var(--color-notice-bg);
+  border-color: var(--color-notice-border);
 }
 
 .app-bottom-nav {
@@ -28,7 +32,7 @@
   inset: auto 0 0;
   z-index: 20;
   padding-bottom: var(--safe-area-bottom);
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--color-nav-bg);
   border-top: 1px solid var(--color-border);
   backdrop-filter: blur(12px);
 }
@@ -123,7 +127,6 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    margin-top: auto;
     padding: 16px 8px 0;
     border-top: 1px solid var(--color-border);
   }
@@ -153,5 +156,71 @@
 
   .app-bottom-nav {
     display: none;
+  }
+
+  .app-sidebar__footer {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: auto;
+    margin-bottom: 4px;
+  }
+
+  .app-sidebar__toggle {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .app-sidebar__toggle:hover {
+    background: var(--color-row-hover);
+  }
+
+  .app-sidebar__toggle .app-nav-item__symbol {
+    font-size: 18px;
+    font-weight: 500;
+  }
+
+  .app-shell--sidebar-collapsed {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+
+  .app-shell--sidebar-collapsed .app-sidebar {
+    padding: 24px 8px;
+  }
+
+  .app-shell--sidebar-collapsed .app-brand {
+    justify-content: center;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .app-shell--sidebar-collapsed .app-brand__name,
+  .app-shell--sidebar-collapsed .app-nav-item__label,
+  .app-shell--sidebar-collapsed .app-account div {
+    display: none;
+  }
+
+  .app-shell--sidebar-collapsed .app-sidebar .app-nav-item,
+  .app-shell--sidebar-collapsed .app-sidebar__toggle {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .app-shell--sidebar-collapsed .app-account {
+    justify-content: center;
+    padding-left: 0;
+    padding-right: 0;
   }
 }

@@ -5,8 +5,10 @@ import {
   MockTextModelAdapter,
   createTextModelAdapter,
   resolveChatCompletionsUrl,
+  resolveModelsUrl,
   stripModelFence,
   DEFAULT_DOUBAO_CHAT_URL,
+  DEFAULT_DOUBAO_MODELS_URL,
 } from "../src/adapters/text-model/index.js";
 
 describe("Doubao text model adapter", () => {
@@ -309,5 +311,161 @@ describe("Doubao text model adapter", () => {
     });
     const text = await adapter.chat({ messages: [{ role: "user", content: "hi" }] });
     assert.equal(text, "```json\n{\"a\":1}\n```");
+  });
+
+  test("resolveModelsUrl 替换 chat/completions 并保留 models", () => {
+    assert.equal(
+      resolveModelsUrl("https://example.com/v1/chat/completions"),
+      "https://example.com/v1/models",
+    );
+    assert.equal(
+      resolveModelsUrl("https://example.com/v1/models"),
+      "https://example.com/v1/models",
+    );
+    assert.equal(resolveModelsUrl(""), DEFAULT_DOUBAO_MODELS_URL);
+    assert.equal(resolveModelsUrl("   "), DEFAULT_DOUBAO_MODELS_URL);
+    assert.equal(
+      resolveModelsUrl("https://ark.cn-beijing.volces.com/api/v3"),
+      DEFAULT_DOUBAO_MODELS_URL,
+    );
+    assert.equal(
+      resolveModelsUrl("https://example.com/v1/chat/completions/"),
+      "https://example.com/v1/models",
+    );
+    assert.equal(resolveModelsUrl("https://example.com/v1/chat/completions").includes("/chat/completions/models"), false);
+  });
+
+  test("listModels 解析 data id、去重并前置默认模型", async () => {
+    let seenUrl = "";
+    let seenAuth = "";
+    let seenAccept = "";
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: "https://example.com/v1/chat/completions",
+      model: "gpt-default",
+      fetchImpl: async (url, init) => {
+        seenUrl = String(url);
+        const headers = init?.headers as Record<string, string>;
+        seenAuth = headers.Authorization;
+        seenAccept = headers.Accept;
+        assert.equal(init?.method, "GET");
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "gpt-test-a" },
+              { id: "gpt-test-b" },
+              { id: "gpt-test-a" },
+              { id: 123 },
+              { name: "no-id" },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      },
+    });
+    const models = await adapter.listModels();
+    assert.equal(seenUrl, "https://example.com/v1/models");
+    assert.equal(seenAuth, "Bearer sk-test-should-not-leak");
+    assert.equal(seenAccept, "application/json");
+    assert.deepEqual(models, [
+      { id: "gpt-default" },
+      { id: "gpt-test-a" },
+      { id: "gpt-test-b" },
+    ]);
+  });
+
+  test("listModels HTTP 失败错误信息不含密钥", async () => {
+    const secret = "sk-test-should-not-leak";
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: secret,
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async () => new Response("secret-in-body", { status: 401 }),
+    });
+    await assert.rejects(
+      () => adapter.listModels(),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message === "文本模型请求失败。" &&
+        !error.message.includes(secret) &&
+        !error.message.includes("secret-in-body"),
+    );
+  });
+
+  test("Mock listModels 不 fetch 并返回 mock", async () => {
+    let fetched = false;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      fetched = true;
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    try {
+      const adapter = new MockTextModelAdapter();
+      assert.deepEqual(await adapter.listModels(), [{ id: "mock" }]);
+      assert.equal(fetched, false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("chat 可选 model 覆盖请求 body.model", async () => {
+    let body: Record<string, unknown> | undefined;
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async (_url, init) => {
+        body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    await adapter.chat({
+      messages: [{ role: "user", content: "hi" }],
+      model: "gpt-test-a",
+    });
+    assert.equal(body?.model, "gpt-test-a");
+  });
+
+  test("chat 无 model 时 body.model 为构造器值", async () => {
+    let body: Record<string, unknown> | undefined;
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_constructor",
+      fetchImpl: async (_url, init) => {
+        body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    await adapter.chat({ messages: [{ role: "user", content: "hi" }] });
+    assert.equal(body?.model, "ep_constructor");
+  });
+
+  test("complete 仍带 json_object 且 model 为构造器值", async () => {
+    let body: Record<string, unknown> | undefined;
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_constructor",
+      fetchImpl: async (_url, init) => {
+        body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "{\"ok\":true}" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    await adapter.complete({ systemPrompt: "s", userMessage: "u" });
+    assert.deepEqual(body?.response_format, { type: "json_object" });
+    assert.equal(body?.model, "ep_constructor");
   });
 });

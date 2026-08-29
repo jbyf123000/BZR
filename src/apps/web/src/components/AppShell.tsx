@@ -1,7 +1,10 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { useColorTheme } from "../lib/theme";
 import "./AppShell.css";
 
 export type AppPage = "home" | "chat" | "admin" | "students" | "settings";
+
+const SIDEBAR_COLLAPSED_KEY = "bzr.sidebar.collapsed";
 
 const navigation: Array<{
   id: AppPage;
@@ -29,9 +32,20 @@ export function AppShell({
   onNavigate: (page: AppPage) => void;
   onLogout: () => Promise<void>;
 }) {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [colorTheme, setColorTheme] = useColorTheme();
+
   return (
-    <div className="app-shell">
-      <aside className="app-sidebar">
+    <div
+      className={`app-shell${sidebarCollapsed ? " app-shell--sidebar-collapsed" : ""}`}
+    >
+      <aside className="app-sidebar" id="app-sidebar">
         <div className="app-brand">
           <span className="app-brand__mark" aria-hidden="true">
             记
@@ -40,6 +54,51 @@ export function AppShell({
         </div>
 
         <Navigation activePage={activePage} onNavigate={onNavigate} />
+
+        <div className="app-sidebar__footer">
+          <button
+            type="button"
+            className="app-sidebar__toggle"
+            aria-pressed={colorTheme === "dark"}
+            aria-label={colorTheme === "dark" ? "切换浅色模式" : "切换深色模式"}
+            onClick={() =>
+              setColorTheme(colorTheme === "dark" ? "light" : "dark")
+            }
+          >
+            <span className="app-nav-item__symbol" aria-hidden="true">
+              {colorTheme === "dark" ? "☀" : "☾"}
+            </span>
+            <span className="app-nav-item__label">
+              {colorTheme === "dark" ? "浅色模式" : "深色模式"}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="app-sidebar__toggle"
+            aria-expanded={!sidebarCollapsed}
+            aria-controls="app-sidebar"
+            aria-label={sidebarCollapsed ? "展开导航" : "收起导航"}
+            onClick={() => {
+              setSidebarCollapsed((current) => {
+                const next = !current;
+                try {
+                  window.localStorage.setItem(
+                    SIDEBAR_COLLAPSED_KEY,
+                    next ? "1" : "0",
+                  );
+                } catch {
+                  /* ignore quota / private mode */
+                }
+                return next;
+              });
+            }}
+          >
+            <span className="app-nav-item__symbol" aria-hidden="true">
+              {sidebarCollapsed ? "»" : "«"}
+            </span>
+            <span className="app-nav-item__label">收起</span>
+          </button>
+        </div>
 
         <div className="app-account">
           <div>
@@ -95,7 +154,7 @@ function Navigation({
           <span className="app-nav-item__symbol" aria-hidden="true">
             {item.symbol}
           </span>
-          <span>{item.label}</span>
+          <span className="app-nav-item__label">{item.label}</span>
         </button>
       ))}
     </div>

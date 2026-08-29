@@ -311,13 +311,23 @@ export interface ChatConversationDetail {
   messages: ChatMessage[];
 }
 
+export interface ChatModelOption {
+  id: string;
+}
+
+export interface ChatModelList {
+  models: ChatModelOption[];
+}
+
 export interface ChatSendMessageRequest {
   content: string;
   clientRequestId: string;
+  model?: string;
 }
 
 export interface ChatRetryMessageRequest {
   clientRequestId: string;
+  model?: string;
 }
 
 

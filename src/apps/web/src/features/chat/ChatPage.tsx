@@ -18,12 +18,30 @@ type ChatPageProps = {
   textModelMock: boolean;
 };
 
+const CHAT_MODEL_STORAGE_KEY = "bzr.chat.model";
+
 function isDesktopPointer(): boolean {
   if (typeof window === "undefined") return false;
   return (
     window.matchMedia("(pointer: fine)").matches ||
     window.matchMedia("(min-width: 860px)").matches
   );
+}
+
+function readStoredChatModel(): string {
+  try {
+    return window.localStorage.getItem(CHAT_MODEL_STORAGE_KEY)?.trim() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredChatModel(id: string): void {
+  try {
+    window.localStorage.setItem(CHAT_MODEL_STORAGE_KEY, id);
+  } catch {
+    /* ignore quota / private mode */
+  }
 }
 
 function sortConversations(list: ChatConversation[]): ChatConversation[] {
@@ -45,6 +63,11 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
   const [errorMessage, setErrorMessage] = useState("");
   const [sessionPanelOpen, setSessionPanelOpen] = useState(false);
   const [optimisticUser, setOptimisticUser] = useState<ChatMessage | null>(null);
+  const [models, setModels] = useState<Array<{ id: string }>>([]);
+  const [selectedModel, setSelectedModel] = useState("");
+  const [loadingModels, setLoadingModels] = useState(
+    () => !(textModelMock && !feedbackMode),
+  );
 
   const requestVersionRef = useRef(0);
   const detailVersionRef = useRef(0);
@@ -68,6 +91,39 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
       activeClientRequestIdRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (mockBlocked) {
+      setLoadingModels(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingModels(true);
+    void api
+      .getChatModels()
+      .then((list) => {
+        if (cancelled || !mountedRef.current) return;
+        const next = Array.isArray(list.models) ? list.models : [];
+        setModels(next);
+        if (next.length === 0) return;
+        const stored = readStoredChatModel();
+        const chosen =
+          (stored && next.some((item) => item.id === stored) && stored) ||
+          next[0]!.id;
+        setSelectedModel(chosen);
+        writeStoredChatModel(chosen);
+      })
+      .catch(() => {
+        /* keep composer usable; send without model uses backend default */
+      })
+      .finally(() => {
+        if (cancelled || !mountedRef.current) return;
+        setLoadingModels(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mockBlocked]);
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -292,19 +348,24 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
 
     try {
       if (params.mode === "send") {
-        await api.sendChatMessage(
-          activeId,
-          { content, clientRequestId },
-          { signal: controller.signal },
-        );
+        const payload: {
+          content: string;
+          clientRequestId: string;
+          model?: string;
+        } = { content, clientRequestId };
+        if (selectedModel.trim()) payload.model = selectedModel.trim();
+        await api.sendChatMessage(activeId, payload, {
+          signal: controller.signal,
+        });
       } else {
         if (!params.messageId) return;
-        await api.retryChatMessage(
-          activeId,
-          params.messageId,
-          { clientRequestId },
-          { signal: controller.signal },
-        );
+        const payload: { clientRequestId: string; model?: string } = {
+          clientRequestId,
+        };
+        if (selectedModel.trim()) payload.model = selectedModel.trim();
+        await api.retryChatMessage(activeId, params.messageId, payload, {
+          signal: controller.signal,
+        });
       }
 
       if (
@@ -680,6 +741,29 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
               }
             />
             <div className="chat-composer__actions">
+              <select
+                aria-label="选择对话模型"
+                aria-busy={loadingModels}
+                value={selectedModel}
+                disabled={
+                  inputDisabled || generating || loadingModels || models.length === 0
+                }
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setSelectedModel(value);
+                  if (value) writeStoredChatModel(value);
+                }}
+              >
+                {loadingModels ? (
+                  <option value="">正在获取模型...</option>
+                ) : (
+                  models.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.id}
+                    </option>
+                  ))
+                )}
+              </select>
               {generating ? (
                 <button
                   type="button"

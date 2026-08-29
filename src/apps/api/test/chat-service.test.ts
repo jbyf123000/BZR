@@ -20,13 +20,20 @@ function requestId(suffix: string): string {
   return `req_${suffix}`;
 }
 
+function withMockListModels<T extends { chat: unknown }>(adapter: T) {
+  return {
+    ...adapter,
+    listModels: async () => [{ id: "mock" }],
+  };
+}
+
 describe("chat service", () => {
   test("创建-发送两轮-读回：第二轮含第一轮 user 原文", async () => {
     const captured: Array<
       Array<{ role: string; content: string }>
     > = [];
     const service = createChatService({
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async ({ messages }) => {
           captured.push(messages.map((item) => ({ ...item })));
           const lastUser = [...messages]
@@ -71,7 +78,7 @@ describe("chat service", () => {
 
   test("窗口截断：超 12000 旧历史仍保留当前 user", async () => {
     const conversation = createChatService({
-      createAdapter: () => ({ chat: async () => "seed" }),
+      createAdapter: () => withMockListModels({ chat: async () => "seed" }),
     }).createConversation();
     const now = Date.parse("2026-01-01T00:00:00.000Z");
     const db = getDb();
@@ -100,7 +107,7 @@ describe("chat service", () => {
 
     let seen: Array<{ role: string; content: string }> = [];
     const service = createChatService({
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async ({ messages }) => {
           seen = messages.map((item) => ({ ...item }));
           return "截断后回复";
@@ -127,7 +134,7 @@ describe("chat service", () => {
 
   test("窗口截断 break：超大较新 assistant 卡住时不保留更旧短 user", async () => {
     const conversation = createChatService({
-      createAdapter: () => ({ chat: async () => "seed" }),
+      createAdapter: () => withMockListModels({ chat: async () => "seed" }),
     }).createConversation();
     const now = Date.parse("2026-01-01T00:00:00.000Z");
     const db = getDb();
@@ -156,7 +163,7 @@ describe("chat service", () => {
 
     let seen: Array<{ role: string; content: string }> = [];
     const service = createChatService({
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async ({ messages }) => {
           seen = messages.map((item) => ({ ...item }));
           return "break 后回复";
@@ -211,7 +218,7 @@ describe("chat service", () => {
 
     let payload = "";
     const service = createChatService({
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async ({ messages }) => {
           payload = JSON.stringify(messages);
           return "通用回复";
@@ -246,7 +253,7 @@ describe("chat service", () => {
 
   test("失败：user 保留，assistant failed content null", async () => {
     const service = createChatService({
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async () => {
           throw new Error("upstream failed");
         },
@@ -276,7 +283,7 @@ describe("chat service", () => {
   test("timeoutMs=30 注入超时", async () => {
     const service = createChatService({
       timeoutMs: 30,
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async ({ signal }) => {
           const { promise, reject } = Promise.withResolvers<string>();
           signal?.addEventListener("abort", () => {
@@ -311,7 +318,7 @@ describe("chat service", () => {
     const { promise: started, resolve: markStarted } =
       Promise.withResolvers<void>();
     const service = createChatService({
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async () => {
           markStarted();
           return firstPromise;
@@ -343,7 +350,7 @@ describe("chat service", () => {
 
   test("retry 非 failed → MESSAGE_NOT_FOUND", async () => {
     const service = createChatService({
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async () => "正常回复",
       }),
     });
@@ -371,7 +378,7 @@ describe("chat service", () => {
       Promise.withResolvers<void>();
     let sawAbort = false;
     const service = createChatService({
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async ({ signal }) => {
           markStarted();
           signal?.addEventListener("abort", () => {
@@ -417,7 +424,7 @@ describe("chat service", () => {
     const { promise: started, resolve: markStarted } =
       Promise.withResolvers<void>();
     const service = createChatService({
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async () => {
           markStarted();
           return deferred;
@@ -461,7 +468,7 @@ describe("chat service", () => {
     Date.now = () => fixed;
     try {
       const service = createChatService({
-        createAdapter: () => ({
+        createAdapter: () => withMockListModels({
           chat: async ({ messages }) => {
             const lastUser = [...messages]
               .reverse()
@@ -505,7 +512,7 @@ describe("chat service", () => {
 
   test("空模型回复：CHAT_GENERATION_FAILED，user 保留 assistant failed", async () => {
     const service = createChatService({
-      createAdapter: () => ({
+      createAdapter: () => withMockListModels({
         chat: async () => "",
       }),
     });
@@ -529,4 +536,80 @@ describe("chat service", () => {
     assert.equal(detail.messages[1]?.status, "failed");
     assert.equal(detail.messages[1]?.content, null);
   });
+
+  test("send 指定 model：chat 收到该 id", async () => {
+    let seenModel: string | undefined;
+    const service = createChatService({
+      createAdapter: () => ({
+        chat: async ({ model }) => {
+          seenModel = model;
+          return "指定模型回复";
+        },
+        listModels: async () => [{ id: "gpt-test-a" }],
+      }),
+    });
+    const conversation = service.createConversation();
+    const result = await service.sendMessage(conversation.id, {
+      content: "指定模型问题",
+      clientRequestId: requestId("model-a"),
+      model: "gpt-test-a",
+    });
+    assert.equal(result.assistantMessage.status, "completed");
+    assert.equal(seenModel, "gpt-test-a");
+  });
+
+  test("省略 model：chat 收到默认 mock", async () => {
+    let seenModel: string | undefined;
+    const service = createChatService({
+      createAdapter: () =>
+        withMockListModels({
+          chat: async ({ model }) => {
+            seenModel = model;
+            return "默认模型回复";
+          },
+        }),
+    });
+    const conversation = service.createConversation();
+    await service.sendMessage(conversation.id, {
+      content: "默认模型问题",
+      clientRequestId: requestId("model-default"),
+    });
+    assert.equal(seenModel, "mock");
+  });
+
+  test("未知 model：VALIDATION_ERROR 400 模型不可用", async () => {
+    const service = createChatService({
+      createAdapter: () =>
+        withMockListModels({
+          chat: async () => "不应调用",
+        }),
+    });
+    const conversation = service.createConversation();
+    await assert.rejects(
+      () =>
+        service.sendMessage(conversation.id, {
+          content: "非法模型",
+          clientRequestId: requestId("model-bad"),
+          model: "unknown-model",
+        }),
+      (error: unknown) =>
+        error instanceof ChatServiceError &&
+        error.code === "VALIDATION_ERROR" &&
+        error.statusCode === 400 &&
+        error.message === "模型不可用。",
+    );
+  });
+
+  test("listModels 抛错时仍返回默认 mock", async () => {
+    const service = createChatService({
+      createAdapter: () => ({
+        chat: async () => "unused",
+        listModels: async () => {
+          throw new Error("upstream models failed");
+        },
+      }),
+    });
+    assert.deepEqual(await service.listModels(), [{ id: "mock" }]);
+  });
+
 });
