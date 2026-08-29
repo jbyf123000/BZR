@@ -104,33 +104,20 @@ npm run db:migrate       # 运行迁移
 
 ---
 
-## 5. 当前阶段：Phase 3 — 流式 ASR
+## 5. 当前阶段
 
-### 5.1 状态
+主产品在 `main`。独立对话、对话图片、模型切换已合入。
 
-- **Mock 闭环**：已完成并验证（commit `3bd94d7`，test 40/40 通过）
-- **真实接入**：代码已写但未提交、未验证（5 个修改文件 + 4 个新增未跟踪文件）
+### 5.1 语音 ASR
 
-### 5.2 未提交改动清单
+- Mock 闭环早已完成。
+- **真实火山引擎已接入并在使用，日常不是 Mock。** 凭据只在本机 `.env` 的 `VOLCANO_ASR_*`，禁止打印或提交。
+- iPhone Air：Safari 与加到主屏 PWA，2026-08-29 使用者报告通过。
 
-| 文件 | 类型 | 说明 |
-|---|---|---|
-| `src/apps/api/src/adapters/volcano-asr/index.ts` | M (+356) | 火山二进制协议帧封装/解析 |
-| `src/apps/web/src/features/voice/useVoiceStream.ts` | M (重构) | 接入 PCM Worklet + 复用 decideReconnect |
-| `src/apps/api/src/modules/voice/ws-gateway.ts` | M (+16) | 适配真实 ASR 流 |
-| `src/apps/api/src/modules/voice/service.ts` | M (+4) | 适配真实落盘 |
-| `src/apps/api/src/config/index.ts` | M (+1) | 新增配置项 |
-| `src/apps/web/public/pcm-worklet.js` | ?? | PCM AudioWorklet 采集器 |
-| `src/apps/web/src/lib/reconnect-policy.ts` | ?? | 重连决策纯函数 |
-| `src/apps/api/test/reconnect-policy.test.ts` | ?? | 重连决策单测 |
-| `src/apps/api/test/volcano-asr.test.ts` | ?? | 火山协议帧单测 |
+### 5.2 进度文档
 
-### 5.3 下一步
+以 `docs/PROJECT_STATUS.md` 为准。
 
-1. 在 `src/` 跑 `npm run build && npm run lint && npm run test --workspaces` 验证未提交改动
-2. 验证通过后按逻辑拆分提交
-3. 真实服务验收（需 `VOLCANO_ASR_*` 凭据）
-4. 真机验收（iPhone Safari/PWA）
 
 ---
 
