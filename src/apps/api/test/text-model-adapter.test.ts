@@ -90,4 +90,224 @@ describe("Doubao text model adapter", () => {
     await adapter.complete({ systemPrompt: "s", userMessage: "u", signal: controller.signal });
     assert.equal(seen, controller.signal);
   });
+
+  test("complete 请求 body 仍带 json_object response_format", async () => {
+    let body: Record<string, unknown> | undefined;
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: "https://ark.cn-beijing.volces.com/api/v3",
+      model: "ep_test",
+      fetchImpl: async (_url, init) => {
+        body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "{\"ok\":true}" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    await adapter.complete({ systemPrompt: "s", userMessage: "u" });
+    assert.deepEqual(body?.response_format, { type: "json_object" });
+  });
+
+  test("chat 请求 body 不含 response_format 且 messages 原样发送", async () => {
+    const messages = [
+      { role: "system" as const, content: "你是助手" },
+      { role: "user" as const, content: "你好\n第二行" },
+      { role: "assistant" as const, content: "收到" },
+      { role: "user" as const, content: "继续" },
+    ];
+    let seenUrl = "";
+    let body: Record<string, unknown> | undefined;
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: "https://ark.cn-beijing.volces.com/api/v3",
+      model: "ep_test",
+      fetchImpl: async (url, init) => {
+        seenUrl = String(url);
+        body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "  纯文本回复  " } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    const text = await adapter.chat({ messages, temperature: 0.5, maxTokens: 128 });
+    assert.equal(seenUrl, DEFAULT_DOUBAO_CHAT_URL);
+    assert.equal(text, "纯文本回复");
+    assert.equal("response_format" in (body ?? {}), false);
+    assert.equal(JSON.stringify(body).includes("json_object"), false);
+    assert.deepEqual(body?.messages, messages);
+    assert.equal(body?.temperature, 0.5);
+    assert.equal(body?.max_tokens, 128);
+    assert.equal(body?.model, "ep_test");
+  });
+
+  test("chat 未传 maxTokens 时 body 不含 max_tokens", async () => {
+    let body: Record<string, unknown> | undefined;
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async (_url, init) => {
+        body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    await adapter.chat({ messages: [{ role: "user", content: "hi" }] });
+    assert.equal("max_tokens" in (body ?? {}), false);
+    assert.equal(body?.temperature, 0.4);
+  });
+
+  test("chat 把同一 signal 传给 fetch", async () => {
+    const controller = new AbortController();
+    let seen: AbortSignal | undefined;
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async (_url, init) => {
+        seen = init?.signal as AbortSignal;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    await adapter.chat({ messages: [{ role: "user", content: "hi" }], signal: controller.signal });
+    assert.equal(seen, controller.signal);
+  });
+
+  test("Mock chat 在调用前 abort 时失败", async () => {
+    const adapter = new MockTextModelAdapter();
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () => adapter.chat({ messages: [{ role: "user", content: "hi" }], signal: controller.signal }),
+      (error: unknown) => error instanceof Error && error.name === "AbortError",
+    );
+  });
+
+  test("Doubao chat 预 abort 失败", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async (_url, init) => {
+        if (init?.signal?.aborted) {
+          throw init.signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+        }
+        return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    await assert.rejects(
+      () => adapter.chat({ messages: [{ role: "user", content: "hi" }], signal: controller.signal }),
+      (error: unknown) => error instanceof Error && error.name === "AbortError",
+    );
+  });
+
+  test("chat HTTP 401 错误消息不含密钥", async () => {
+    const secret = "sk-test-should-not-leak";
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: secret,
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async () => new Response("nope", { status: 401 }),
+    });
+    await assert.rejects(
+      () => adapter.chat({ messages: [{ role: "user", content: "hi" }] }),
+      (error: unknown) => error instanceof Error && error.message === "文本模型请求失败。" && !error.message.includes(secret),
+    );
+  });
+
+  test("chat 空 content 与无效 payload 失败", async () => {
+    const emptyAdapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ choices: [{ message: { content: "   " } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    await assert.rejects(
+      () => emptyAdapter.chat({ messages: [{ role: "user", content: "hi" }] }),
+      (error: unknown) => error instanceof Error && error.message === "文本模型返回为空。",
+    );
+
+    const invalidAdapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ not: "choices" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    await assert.rejects(
+      () => invalidAdapter.chat({ messages: [{ role: "user", content: "hi" }] }),
+      (error: unknown) => error instanceof Error && error.message === "文本模型返回格式无效。",
+    );
+
+    const nonStringAdapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ choices: [{ message: { content: 123 } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    await assert.rejects(
+      () => nonStringAdapter.chat({ messages: [{ role: "user", content: "hi" }] }),
+      (error: unknown) => error instanceof Error && error.message === "文本模型返回为空。",
+    );
+  });
+
+  test("Mock chat 按最后一条 user 返回稳定短句并截断 40 字", async () => {
+    const adapter = new MockTextModelAdapter();
+    assert.equal(await adapter.chat({ messages: [{ role: "system", content: "sys" }] }), "模拟回复：已收到。");
+    assert.equal(
+      await adapter.chat({
+        messages: [
+          { role: "user", content: "旧消息" },
+          { role: "assistant", content: "旧回复" },
+          { role: "user", content: "你好\n第二行" },
+        ],
+      }),
+      "模拟回复：已收到“你好\n第二行”。",
+    );
+    const long = "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十";
+    assert.equal(long.length, 40);
+    const longer = `${long}超出`;
+    assert.equal(
+      await adapter.chat({ messages: [{ role: "user", content: longer }] }),
+      `模拟回复：已收到“${long}”。`,
+    );
+  });
+
+  test("chat 不调用 stripModelFence", async () => {
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_test",
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ choices: [{ message: { content: "```json\n{\"a\":1}\n```" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    const text = await adapter.chat({ messages: [{ role: "user", content: "hi" }] });
+    assert.equal(text, "```json\n{\"a\":1}\n```");
+  });
 });

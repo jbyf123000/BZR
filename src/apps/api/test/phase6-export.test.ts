@@ -30,7 +30,7 @@ afterEach(async () => {
   resetDbForTesting();
 });
 
-function countRows(table: "classes" | "students" | "records" | "record_students" | "reminders" | "voice_sessions"): number {
+function countRows(table: "classes" | "students" | "records" | "record_students" | "reminders" | "voice_sessions" | "chat_conversations" | "chat_messages"): number {
   const row: unknown = getDb().prepare(`SELECT COUNT(*) AS count FROM ${table}`).get();
   if (typeof row !== "object" || row === null || !("count" in row) || typeof row.count !== "number") {
     throw new Error("count query returned an invalid row");
@@ -79,6 +79,40 @@ describe("Phase 6 export", () => {
 
   test("Phase 6 全量导出带版本元数据、完整表和引用一致性且零写入", async () => {
     const { cls, student, record, reminder, voiceSession } = fixture();
+    const db = getDb();
+    db.prepare(
+      `INSERT INTO chat_conversations (id, title, created_at, updated_at)
+       VALUES (?, ?, ?, ?)`,
+    ).run(
+      "chat_conv_export_1",
+      "导出对话夹具",
+      "2026-07-20T11:00:00.000Z",
+      "2026-07-20T11:05:00.000Z",
+    );
+    db.prepare(
+      `INSERT INTO chat_messages (id, conversation_id, role, content, status, client_request_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "chat_msg_user_1",
+      "chat_conv_export_1",
+      "user",
+      "请总结本周课堂观察",
+      "completed",
+      "client_req_export_1",
+      "2026-07-20T11:00:01.000Z",
+    );
+    db.prepare(
+      `INSERT INTO chat_messages (id, conversation_id, role, content, status, client_request_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "chat_msg_assistant_failed_1",
+      "chat_conv_export_1",
+      "assistant",
+      null,
+      "failed",
+      null,
+      "2026-07-20T11:00:02.000Z",
+    );
     const before = {
       classes: countRows("classes"),
       students: countRows("students"),
@@ -86,6 +120,8 @@ describe("Phase 6 export", () => {
       recordStudents: countRows("record_students"),
       reminders: countRows("reminders"),
       voiceSessions: countRows("voice_sessions"),
+      chatConversations: countRows("chat_conversations"),
+      chatMessages: countRows("chat_messages"),
     };
     const response = await app!.inject({ method: "GET", url: "/api/export/all", headers: { cookie: cookieHeader } });
     assert.equal(response.statusCode, 200);
@@ -102,6 +138,8 @@ describe("Phase 6 export", () => {
     assert.equal(data.recordStudents.length, 1);
     assert.equal(data.reminders.length, 1);
     assert.equal(data.voiceSessions.length, 1);
+    assert.equal(data.chatConversations.length, 1);
+    assert.equal(data.chatMessages.length, 2);
     const classIds = ids(data.classes, "id");
     const studentIds = ids(data.students, "id");
     const recordIds = ids(data.records, "id");
@@ -110,6 +148,15 @@ describe("Phase 6 export", () => {
     assert.ok(studentIds.has(student.id));
     assert.ok(recordIds.has(record.id));
     assert.ok(voiceIds.has(voiceSession.id));
+    const failedMessage = data.chatMessages.find((row) => {
+      return typeof row === "object" && row !== null && "id" in row && row.id === "chat_msg_assistant_failed_1";
+    });
+    assert.ok(failedMessage);
+    if (typeof failedMessage !== "object" || failedMessage === null || !("content" in failedMessage) || !("status" in failedMessage)) {
+      throw new Error("failed chat message shape invalid");
+    }
+    assert.equal(failedMessage.content, null);
+    assert.equal(failedMessage.status, "failed");
     for (const row of data.students) {
       if (typeof row !== "object" || row === null || !("class_id" in row) || typeof row.class_id !== "string") {
         throw new Error("student class_id missing");
@@ -151,6 +198,8 @@ describe("Phase 6 export", () => {
       recordStudents: countRows("record_students"),
       reminders: countRows("reminders"),
       voiceSessions: countRows("voice_sessions"),
+      chatConversations: countRows("chat_conversations"),
+      chatMessages: countRows("chat_messages"),
     }, before);
   });
 
@@ -174,5 +223,17 @@ describe("Phase 6 export", () => {
       assert.equal(row.student_id, student.id);
     }
     assert.equal(JSON.stringify(data).includes(other.id), false);
+    assert.ok(!("chatConversations" in data));
+    assert.ok(!("chatMessages" in data));
+  });
+
+  test("Phase 6 全量导出空对话表为数组", async () => {
+    fixture();
+    const response = await app!.inject({ method: "GET", url: "/api/export/all", headers: { cookie: cookieHeader } });
+    assert.equal(response.statusCode, 200);
+    const data = response.json().data as FullDataExport;
+    assert.deepEqual(data.chatConversations, []);
+    assert.deepEqual(data.chatMessages, []);
+    assert.ok(!("aiLogs" in data));
   });
 });

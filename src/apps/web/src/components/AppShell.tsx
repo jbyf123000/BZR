@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import "./AppShell.css";
 
-export type AppPage = "home" | "admin" | "students" | "settings";
+export type AppPage = "home" | "chat" | "admin" | "students" | "settings";
 
 const navigation: Array<{
   id: AppPage;
@@ -9,6 +9,7 @@ const navigation: Array<{
   symbol: string;
 }> = [
   { id: "home", label: "记录", symbol: "⌂" },
+  { id: "chat", label: "对话", symbol: "聊" },
   { id: "students", label: "学生", symbol: "名" },
   { id: "settings", label: "设置", symbol: "⚙" },
 ];

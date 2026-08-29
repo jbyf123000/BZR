@@ -28,6 +28,8 @@ export function exportAll(): FullDataExport {
     recordStudents: db.prepare("SELECT * FROM record_students").all(),
     reminders: db.prepare("SELECT * FROM reminders").all(),
     voiceSessions: db.prepare("SELECT * FROM voice_sessions").all(),
+    chatConversations: db.prepare("SELECT * FROM chat_conversations").all(),
+    chatMessages: db.prepare("SELECT * FROM chat_messages").all(),
   };
 }
 

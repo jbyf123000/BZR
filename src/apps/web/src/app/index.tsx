@@ -3,6 +3,7 @@ import type { Student } from "@bzr/shared";
 import { AppShell, type AppPage } from "../components/AppShell";
 import { AdminPage } from "../features/admin/AdminPage";
 import { LoginScreen } from "../components/LoginScreen";
+import { ChatPage } from "../features/chat/ChatPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { StudentManagementPage } from "../features/students/StudentManagementPage";
 import { StudentProfilePage } from "../features/students/StudentProfilePage";
@@ -173,6 +174,12 @@ export function App() {
             onOpenStudents={() => navigateTo("students", setPage, setSelectedStudent)}
           />
         )}
+        {page === "chat" && (
+          <ChatPage
+            feedbackMode={feedbackMode}
+            textModelMock={health?.textModel !== "doubao"}
+          />
+        )}
         {page === "students" &&
           (selectedStudent ? (
             <StudentProfilePage
@@ -214,6 +221,7 @@ export function App() {
 function pageFromPath(pathname: string): AppPage {
   const path = pathname.replace(/\/+$/, "") || "/";
   if (path === "/admin") return "admin";
+  if (path === "/chat") return "chat";
   if (path === "/students") return "students";
   if (path === "/settings") return "settings";
   return "home";
@@ -221,6 +229,7 @@ function pageFromPath(pathname: string): AppPage {
 
 function pathFromPage(page: AppPage): string {
   if (page === "admin") return "/admin";
+  if (page === "chat") return "/chat";
   if (page === "students") return "/students";
   if (page === "settings") return "/settings";
   return "/";

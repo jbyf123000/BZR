@@ -17,6 +17,9 @@ import type {
   BackupStatus,
   BackupCreateResult,
   DiagnosticSummary,
+  ChatConversation,
+  ChatConversationDetail,
+  ChatMessage,
 } from "@bzr/shared";
 import type { ServiceHealth } from "./preferences";
 
@@ -293,6 +296,60 @@ export const api = {
       method: "POST",
     }),
   getDiagnosticSummary: () => request<DiagnosticSummary>("/diagnostics/summary"),
+
+  getChatConversations: () =>
+    request<ChatConversation[]>("/chat/conversations"),
+
+  createChatConversation: () =>
+    request<ChatConversation>("/chat/conversations", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
+  getChatConversation: (id: string) =>
+    request<ChatConversationDetail>(`/chat/conversations/${id}`),
+
+  deleteChatConversation: (id: string) =>
+    request<{ deleted: true }>(`/chat/conversations/${id}`, {
+      method: "DELETE",
+    }),
+
+  sendChatMessage: (
+    id: string,
+    input: { content: string; clientRequestId: string },
+    options?: { signal?: AbortSignal },
+  ) =>
+    request<{ userMessage: ChatMessage; assistantMessage: ChatMessage }>(
+      `/chat/conversations/${id}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        signal: options?.signal,
+      },
+    ),
+
+  retryChatMessage: (
+    id: string,
+    messageId: string,
+    input: { clientRequestId: string },
+    options?: { signal?: AbortSignal },
+  ) =>
+    request<{ userMessage: ChatMessage; assistantMessage: ChatMessage }>(
+      `/chat/conversations/${id}/messages/${messageId}/retry`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        signal: options?.signal,
+      },
+    ),
+
+  stopChatGeneration: (id: string, clientRequestId: string) =>
+    request<{ stopped: true }>(
+      `/chat/conversations/${id}/generations/${clientRequestId}/stop`,
+      {
+        method: "POST",
+      },
+    ),
 
   getHealth: async (): Promise<ServiceHealth> => {
     const res = await fetch(`${BASE_URL}/health`);

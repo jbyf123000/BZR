@@ -13,6 +13,7 @@ import { reminderRoutes } from "./modules/reminders/routes.js";
 import { aiRoutes } from "./modules/ai/routes.js";
 import { voiceRoutes } from "./modules/voice/routes.js";
 import { registerVoiceWebSocket } from "./modules/voice/ws-gateway.js";
+import { chatRoutes } from "./modules/chat/routes.js";
 import { asrMode } from "./adapters/volcano-asr/index.js";
 import { textModelMode } from "./adapters/text-model/index.js";
 import { exportRoutes } from "./modules/export/routes.js";
@@ -60,6 +61,7 @@ async function buildServer() {
   await app.register(reminderRoutes);
   await app.register(aiRoutes);
   await app.register(voiceRoutes);
+  await app.register(chatRoutes);
   await app.register(exportRoutes);
   await app.register(backupRoutes);
   await app.register(diagnosticRoutes);

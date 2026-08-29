@@ -23,6 +23,8 @@ import type {
   ParentMessageRequest,
   ReminderCreateRequest,
   ReminderUpdateRequest,
+  ChatSendMessageRequest,
+  ChatRetryMessageRequest,
 } from "../types/index.js";
 
 export const RECORD_TYPES: RecordType[] = [
@@ -679,6 +681,11 @@ const PARENT_MESSAGE_REQUEST_KEYS = new Set(["studentId", "timeRange", "recordId
 const REMINDER_CREATE_REQUEST_KEYS = new Set(["studentId", "recordId", "dueAt", "content"]);
 const REMINDER_UPDATE_REQUEST_KEYS = new Set(["status", "dueAt", "content"]);
 const REMINDER_LIST_QUERY_KEYS = new Set(["studentId", "status"]);
+const CHAT_CREATE_CONVERSATION_REQUEST_KEYS = new Set<string>([]);
+const CHAT_SEND_MESSAGE_REQUEST_KEYS = new Set(["content", "clientRequestId"]);
+const CHAT_RETRY_MESSAGE_REQUEST_KEYS = new Set(["clientRequestId"]);
+const CHAT_CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
+
 
 function parseOptionalPhase5Range(value: unknown): RecordTimeRange | undefined {
   return value === undefined ? undefined : parseRecordTimeRange(value);
@@ -769,6 +776,45 @@ export function parseReminderListQuery(value: unknown): { studentId?: string; st
   return {
     studentId: value.studentId === undefined ? undefined : parseNonEmptyString(value.studentId, "studentId"),
     status: value.status as "pending" | "completed" | undefined,
+  };
+}
+
+function parseChatClientRequestId(value: unknown, label: string): string {
+  const parsed = parseRequiredString(value, label);
+  if (!CHAT_CLIENT_REQUEST_ID_PATTERN.test(parsed)) {
+    throw new SchemaValidationError(`${label} 无效。`);
+  }
+  return parsed;
+}
+
+function parseChatMessageContent(value: unknown, label: string): string {
+  const trimmed = parseRequiredString(value, label).trim();
+  if (!trimmed || trimmed.length > 4000) {
+    throw new SchemaValidationError(`${label} 必须是 1 到 4000 个字符。`);
+  }
+  return trimmed;
+}
+
+export function parseChatCreateConversationRequest(value: unknown): Record<string, never> {
+  if (!isPlainObject(value)) throw new SchemaValidationError("对话创建请求必须是对象。");
+  assertNoUnknownKeys(value, CHAT_CREATE_CONVERSATION_REQUEST_KEYS, "对话创建请求");
+  return {};
+}
+
+export function parseChatSendMessageRequest(value: unknown): ChatSendMessageRequest {
+  if (!isPlainObject(value)) throw new SchemaValidationError("对话发送请求必须是对象。");
+  assertNoUnknownKeys(value, CHAT_SEND_MESSAGE_REQUEST_KEYS, "对话发送请求");
+  return {
+    content: parseChatMessageContent(value.content, "content"),
+    clientRequestId: parseChatClientRequestId(value.clientRequestId, "clientRequestId"),
+  };
+}
+
+export function parseChatRetryMessageRequest(value: unknown): ChatRetryMessageRequest {
+  if (!isPlainObject(value)) throw new SchemaValidationError("对话重试请求必须是对象。");
+  assertNoUnknownKeys(value, CHAT_RETRY_MESSAGE_REQUEST_KEYS, "对话重试请求");
+  return {
+    clientRequestId: parseChatClientRequestId(value.clientRequestId, "clientRequestId"),
   };
 }
 

@@ -7,6 +7,12 @@ export interface TextModelAdapter {
     task?: string;
     signal?: AbortSignal;
   }): Promise<string>;
+  chat(input: {
+    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+    temperature?: number;
+    maxTokens?: number;
+    signal?: AbortSignal;
+  }): Promise<string>;
 }
 export class MockTextModelAdapter implements TextModelAdapter {
   async complete(input: {
@@ -85,6 +91,29 @@ export class MockTextModelAdapter implements TextModelAdapter {
     }
 
     return this.buildCreateRecord(message);
+  }
+
+  async chat(input: {
+    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+    temperature?: number;
+    maxTokens?: number;
+    signal?: AbortSignal;
+  }): Promise<string> {
+    if (input.signal?.aborted) {
+      throw input.signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+    }
+    let lastUser: string | undefined;
+    for (let i = input.messages.length - 1; i >= 0; i -= 1) {
+      const message = input.messages[i];
+      if (message?.role === "user") {
+        lastUser = message.content;
+        break;
+      }
+    }
+    if (lastUser === undefined) {
+      return "模拟回复：已收到。";
+    }
+    return `模拟回复：已收到“${lastUser.slice(0, 40)}”。`;
   }
 
   private buildCreateRecord(message: string): string {
@@ -282,6 +311,51 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
       throw new Error("文本模型返回为空。");
     }
     const content = stripModelFence(first.message.content);
+    if (!content) throw new Error("文本模型返回为空。");
+    return content;
+  }
+
+  async chat(input: {
+    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+    temperature?: number;
+    maxTokens?: number;
+    signal?: AbortSignal;
+  }): Promise<string> {
+    const fetchImpl = this.deps.fetchImpl ?? fetch;
+    const body: {
+      model: string;
+      messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+      temperature: number;
+      max_tokens?: number;
+    } = {
+      model: this.deps.model,
+      messages: input.messages,
+      temperature: input.temperature ?? 0.4,
+    };
+    if (input.maxTokens !== undefined) {
+      body.max_tokens = input.maxTokens;
+    }
+    const response = await fetchImpl(resolveChatCompletionsUrl(this.deps.endpoint), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.deps.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: input.signal,
+    });
+    if (!response.ok) {
+      throw new Error("文本模型请求失败。");
+    }
+    const payload: unknown = await response.json();
+    if (typeof payload !== "object" || payload === null || !("choices" in payload) || !Array.isArray(payload.choices)) {
+      throw new Error("文本模型返回格式无效。");
+    }
+    const first = payload.choices[0];
+    if (typeof first !== "object" || first === null || !("message" in first) || typeof first.message !== "object" || first.message === null || !("content" in first.message) || typeof first.message.content !== "string") {
+      throw new Error("文本模型返回为空。");
+    }
+    const content = first.message.content.trim();
     if (!content) throw new Error("文本模型返回为空。");
     return content;
   }

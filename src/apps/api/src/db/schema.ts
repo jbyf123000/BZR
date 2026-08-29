@@ -87,4 +87,32 @@ CREATE TABLE IF NOT EXISTS ai_logs (
   output TEXT,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS chat_conversations (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_updated_at
+  ON chat_conversations(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+  content TEXT,
+  status TEXT NOT NULL CHECK (status IN ('completed', 'generating', 'failed', 'stopped')),
+  client_request_id TEXT,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (conversation_id) REFERENCES chat_conversations(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation_created_at
+  ON chat_messages(conversation_id, created_at ASC, id ASC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_messages_client_request_id
+  ON chat_messages(client_request_id)
+  WHERE client_request_id IS NOT NULL;
 `;

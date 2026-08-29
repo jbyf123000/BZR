@@ -286,6 +286,41 @@ export interface ReminderUpdateRequest {
   content?: string;
 }
 
+export type ChatMessageRole = "user" | "assistant";
+export type ChatMessageStatus = "completed" | "generating" | "failed" | "stopped";
+
+export interface ChatConversation {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversationId: string;
+  role: ChatMessageRole;
+  content: string | null;
+  status: ChatMessageStatus;
+  clientRequestId: string | null;
+  createdAt: string;
+}
+
+export interface ChatConversationDetail {
+  conversation: ChatConversation;
+  messages: ChatMessage[];
+}
+
+export interface ChatSendMessageRequest {
+  content: string;
+  clientRequestId: string;
+}
+
+export interface ChatRetryMessageRequest {
+  clientRequestId: string;
+}
+
+
 export interface DataExportMeta {
   schemaVersion: number;
   generatedAt: string;
@@ -300,6 +335,8 @@ export interface FullDataExport extends DataExportMeta {
   recordStudents: unknown[];
   reminders: unknown[];
   voiceSessions: unknown[];
+  chatConversations: unknown[];
+  chatMessages: unknown[];
 }
 
 export interface StudentDataExport extends DataExportMeta {
