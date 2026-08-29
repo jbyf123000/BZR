@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BackupStatus, DiagnosticSummary } from "@bzr/shared";
 import type { InputMode, ServiceHealth } from "../../lib/preferences";
+import { useColorTheme } from "../../lib/theme";
 import { api } from "../../lib/api";
 import "./SettingsPage.css";
 
@@ -17,6 +18,7 @@ export function SettingsPage({
   onFeedbackModeChange: (enabled: boolean) => void;
   health: ServiceHealth | null;
 }) {
+  const [colorTheme, setColorTheme] = useColorTheme();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
   const [exportMeta, setExportMeta] = useState("");
@@ -88,6 +90,62 @@ export function SettingsPage({
           <p>调整首页的默认记录方式。</p>
         </div>
       </header>
+
+      <section className="settings-section" aria-labelledby="theme-setting-title">
+        <div className="settings-section__heading">
+          <div>
+            <h2 id="theme-setting-title">外观</h2>
+            <p>只改界面颜色，不影响记录、对话和模型设置。</p>
+          </div>
+          <span className="setting-status">自动保存</span>
+        </div>
+        <div className="setting-options" role="radiogroup" aria-label="外观">
+          <label
+            className={
+              colorTheme === "light"
+                ? "setting-option setting-option--selected"
+                : "setting-option"
+            }
+          >
+            <input
+              type="radio"
+              name="color-theme"
+              value="light"
+              checked={colorTheme === "light"}
+              onChange={() => setColorTheme("light")}
+            />
+            <span className="setting-option__symbol" aria-hidden="true">
+              ☀
+            </span>
+            <span>
+              <strong>浅色模式</strong>
+              <small>浅底深字，适合白天使用</small>
+            </span>
+          </label>
+          <label
+            className={
+              colorTheme === "dark"
+                ? "setting-option setting-option--selected"
+                : "setting-option"
+            }
+          >
+            <input
+              type="radio"
+              name="color-theme"
+              value="dark"
+              checked={colorTheme === "dark"}
+              onChange={() => setColorTheme("dark")}
+            />
+            <span className="setting-option__symbol" aria-hidden="true">
+              ☾
+            </span>
+            <span>
+              <strong>深色模式</strong>
+              <small>深底浅字，适合弱光环境</small>
+            </span>
+          </label>
+        </div>
+      </section>
 
       <section className="settings-section" aria-labelledby="input-setting-title">
         <div className="settings-section__heading">

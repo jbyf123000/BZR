@@ -65,6 +65,9 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
   const [optimisticUser, setOptimisticUser] = useState<ChatMessage | null>(null);
   const [models, setModels] = useState<Array<{ id: string }>>([]);
   const [selectedModel, setSelectedModel] = useState("");
+  const [loadingModels, setLoadingModels] = useState(
+    () => !(textModelMock && !feedbackMode),
+  );
 
   const requestVersionRef = useRef(0);
   const detailVersionRef = useRef(0);
@@ -90,8 +93,12 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
   }, []);
 
   useEffect(() => {
-    if (mockBlocked) return;
+    if (mockBlocked) {
+      setLoadingModels(false);
+      return;
+    }
     let cancelled = false;
+    setLoadingModels(true);
     void api
       .getChatModels()
       .then((list) => {
@@ -108,6 +115,10 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
       })
       .catch(() => {
         /* keep composer usable; send without model uses backend default */
+      })
+      .finally(() => {
+        if (cancelled || !mountedRef.current) return;
+        setLoadingModels(false);
       });
     return () => {
       cancelled = true;
@@ -732,19 +743,26 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
             <div className="chat-composer__actions">
               <select
                 aria-label="选择对话模型"
+                aria-busy={loadingModels}
                 value={selectedModel}
-                disabled={inputDisabled || generating || models.length === 0}
+                disabled={
+                  inputDisabled || generating || loadingModels || models.length === 0
+                }
                 onChange={(event) => {
                   const value = event.target.value;
                   setSelectedModel(value);
                   if (value) writeStoredChatModel(value);
                 }}
               >
-                {models.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.id}
-                  </option>
-                ))}
+                {loadingModels ? (
+                  <option value="">正在获取模型...</option>
+                ) : (
+                  models.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.id}
+                    </option>
+                  ))
+                )}
               </select>
               {generating ? (
                 <button
