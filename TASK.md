@@ -1,180 +1,142 @@
-# TASK：Phase 8 对话模型切换
+# TASK：对话图片走 S3 兼容存储
 
 ## 0. 任务身份、范围和回滚点
 
-本文件是 Phase 8 的实施规范。后续每个 leaf 的实施者为 `omp/grok-gateway/composer-2.5`，只能按本 TASK 的顺序和封闭文件列表实施，不得作架构选择、扩大范围或提交。规划与独立审核由主代理 `xai-oauth/grok-4.6` 执行。一次只做一个 leaf；leaf 审核通过后由主代理提交，再开始下一 leaf。
+本文件由 `REQUIREMENTS_CHAT_IMAGES.md` 收窄，是本期唯一实施规范。实施者按允许文件修改，不得扩大需求、不得提交、不得 push。
 
-- 分支和回滚点：`feat/chat-model-switch`，`34094ef feat(chat): 实现 Phase 7 独立文本对话`。
-- 前置依赖：Phase 7 独立对话已在 main。
-- 总禁止：不改 `.env`、数据库文件、依赖、package script、认证模型、部署、旧 public API（除本 TASK 明确新增的 chat 字段/路径）、Phase 4/5 prompt 或 JSON schema；实施者不得提交。
-- 不新增 npm 依赖、聊天库、Markdown 库、SSE、WebSocket、第三方聊天产品、图片/文档/搜索/工具调用/语音输入/RAG/学生上下文。
-- 测试和日志只能使用虚构通用文本与虚构模型 id（如 `gpt-test-a`）；不得记录完整对话、Cookie、密钥、真实学生信息或上游原文错误。
-- 不把语音文档或 stash 中的「豆包语音 + 自定义文本」改动带进本分支。
+- 需求分支：`docs/chat-images-s3`（`4d09ef0`）。实现分支：`feat/chat-images-s3`（由此点开出）。
+- 回滚点：`4d09ef0 docs: 对话图片走 S3 兼容存储的需求`。
+- 前置：独立对话 + 模型切换已在该提交的父提交中。
+
+### 总禁止
+
+- 不改真实 `.env`，不打印/复制/提交密钥、Cookie、完整音频、真实学生信息。
+- `.env.example` 只放空键和注释。
+- 前端不持有 S3 密钥，不直传 S3。
+- 不 import 学生 / 语音 / 记录 / AI 确认模块。
+- 不把像素写入 SQLite；不改旧表；不写 migrate 手搓。
+- 不做图片入档、相册、自动删桶对象、多租户 ACL、新聊天库、Markdown 图床主路径。
+- 禁止改 `complete()` / `json_object` / Phase 4/5。
+- 禁止 `--test-force-exit`、`process.exit()`、`unref()` 掩盖泄漏。
+- 禁止未审核冒充验收；禁止把 Mock 当真实 S3 验收。
+- 不新增第二个存储抽象（本地磁盘/第三套 SDK）。只允许一种 S3 兼容客户端：**自签 SigV4**（PutObject / GetObject / 预签名 GET），不新增 npm 依赖。
+- 测试只用虚构 1×1 图和假 URL。
 
 ## 1. 已拍板的不可变决策
 
-### 1.1 范围只限独立对话
+### 1.1 存储
 
-只改 `/chat` 的模型选择与 `chat()` 上游 `model` 字段。`complete()` 签名、JSON `response_format`、Phase 4/5 路径继续锁环境变量 `TEXT_MODEL_NAME`，本阶段一律不碰。
+环境变量（config 读取，`.env.example` 空键）：
 
-### 1.2 选项来自上游 `/models`
-
-后端用同一套 `TEXT_MODEL_API_KEY` + `TEXT_MODEL_ENDPOINT` 请求 OpenAI 兼容 `GET {modelsUrl}`。
-
-`resolveModelsUrl(endpoint)` 固定：
-
-1. trim、去掉末尾 `/`。
-2. 若 pathname 以 `/chat/completions` 结尾，换成 `/models`。
-3. 若已以 `/models` 结尾，保持。
-4. 否则在 pathname 后追加 `/models`。
-5. 空 endpoint 时默认 `https://ark.cn-beijing.volces.com/api/v3/models`。
-
-禁止拼成 `.../chat/completions/models`。禁止前端直连上游。响应只取 `data[].id` 字符串，去重保序。若当前默认模型（`textModelMode()==="doubao"` 时为 trim 后的 `TEXT_MODEL_NAME`，否则 `"mock"`）不在列表中，插到最前。列表失败或非 2xx：`GET /api/chat/models` 仍 HTTP 200，只返回默认模型一项，不把上游 body/密钥写入错误或日志。
-
-测试进程与无凭据：`listModels()` 不联网，返回 `[{ id: "mock" }]`。
-
-### 1.3 发送时把选中 model 同步上游
-
-`TextModelAdapter.chat()` 增加可选 `model?: string`。有值则作为请求 JSON 的 `model`；缺省仍用构造器里的 `this.deps.model`。`complete()` 禁止增加该参数。
-
-`POST .../messages` 与 `POST .../retry` 的 body 增加可选 `model`。省略则用默认模型。若提供，必须通过 parser，且必须属于「当前 `listModels()` 的 id 集合 ∪ 默认模型」。否则 HTTP 400 `VALIDATION_ERROR`，message 固定 `模型不可用。`。通过后把该 id 传给 `chat({ model })`。
-
-不把 model 写入 `chat_conversations` / `chat_messages`。重试使用请求里的 model，不读历史。
-
-### 1.4 model id 合同
-
-可选字段 `model`：
-
-- 省略或 JSON `undefined`：合法，表示默认。
-- `null`、`""`、纯空白、非字符串：HTTP 400 `VALIDATION_ERROR`。
-- 字符串先 trim，必须匹配 `/^[A-Za-z0-9._:-]{1,128}$/`。
-- 未知键仍拒绝。
-
-新增类型：
-
-```ts
-export interface ChatModelOption { id: string }
-export interface ChatModelList { models: ChatModelOption[] }
-export interface ChatSendMessageRequest {
-  content: string;
-  clientRequestId: string;
-  model?: string;
-}
-export interface ChatRetryMessageRequest {
-  clientRequestId: string;
-  model?: string;
-}
+```
+S3_ENDPOINT=
+S3_REGION=
+S3_BUCKET=
+S3_ACCESS_KEY=
+S3_SECRET_KEY=
+S3_PUBLIC_BASE_URL=
+S3_FORCE_PATH_STYLE=true
 ```
 
-`GET /api/chat/conversations` 等旧路径不变。新增：
+- 配齐：`S3_ENDPOINT`、`S3_BUCKET`、`S3_ACCESS_KEY`、`S3_SECRET_KEY` 均非空。`S3_REGION` 空则 `us-east-1`。`S3_FORCE_PATH_STYLE` 缺省 true。
+- 未配齐：上传 400，固定文案 `图片存储未配置。`，不得假装成功。
+- 对象键：`chat/{yyyy}/{mm}/{attachmentId}.{ext}`，ext 由类型映射 `jpg|png|webp`。
+- path-style：`{endpoint}/{bucket}/{key}`。
 
-| 方法和路径 | body | 成功 data |
+### 1.2 URL 一条主路径
+
+- 有 `S3_PUBLIC_BASE_URL`：浏览器 `<img>` 与模型 `image_url` 都用 `{PUBLIC_BASE}/{key}`（去尾斜杠后拼接）。
+- 无：浏览器 `url` 为 `/api/chat/attachments/{id}`；`GET` 该路径 `requireAuth` 后 **GetObject 流式**（不 302）。模型必须用预签名 S3 GET URL，禁止把 localhost 代理地址给云端模型。
+
+`POST /api/chat/attachments` 成功体：`{ id, url, contentType }`。
+
+### 1.3 API（均 requireAuth，未登录 401，形与现网一致）
+
+- `POST /api/chat/attachments` multipart 字段名 `file`。仅 `image/jpeg|image/png|image/webp`，≤5MB。类型/大小 400 固定中文：`仅支持 JPEG、PNG 或 WebP 图片。` / `图片不能超过 5MB。`
+- `GET /api/chat/attachments/:id` 按 1.2。
+- `POST .../messages` 增加可选 `attachmentIds: string[]`（出现则 1–4 个已有未绑定 id）。无文字且无图 → 400 `请输入文字或添加图片。`。有图时 `content` 可为空字符串，空则入库 `（图片）`。发送成功把附件 `message_id` 绑到该 user 消息。超出 4 张后端拒：`一次最多发送 4 张图片。` 无效 id：`附件无效。`
+- 详情/列表返回的 `ChatMessage.attachments` 为 `{ id, url, contentType }[]`，无图 `[]`。
+
+### 1.4 数据
+
+仅在 `SCHEMA_SQL` 末尾追加：
+
+```sql
+CREATE TABLE IF NOT EXISTS chat_attachments (
+  id TEXT PRIMARY KEY,
+  message_id TEXT,
+  object_key TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (message_id) REFERENCES chat_messages(id) ON DELETE SET NULL
+);
+```
+
+`ChatMessage` 增加 `attachments`。纯图 `content` 固定存 `（图片）`。
+
+全量导出增加 `chatAttachments`：`{ id, key, contentType, size, messageId }`，不含字节。另加 `backupNote: "数据库备份不含对象存储里的图。"`。学生导出不加该字段。
+
+### 1.5 模型
+
+只改 `chat()`。有图时该条 **当前 user**（含 retry 对应的 user）`content` 为：
+
+```
+[{ type: "text", text }, { type: "image_url", image_url: { url } }, ...]
+```
+
+无图保持 `string`。历史消息仍用字符串。`complete()` 签名与 `json_object` 禁止改。拉图失败走现有 `CHAT_GENERATION_FAILED`，不把上游正文/密钥抛前端。
+
+### 1.6 前端
+
+图像按钮在模型下拉和发送之间；`accept="image/*"`；缩略图在输入框上方可删；最多 4 张；先 upload 再 send 带 `attachmentIds`；气泡 `<img src=url>`；上传失败短中文、保留文字草稿和已选图；上传中禁用发送；助手不生成图。隐藏 content 恰好为 `（图片）` 且有图时的纯文本，避免重复。
+
+multipart 上传不要手动设 `Content-Type`（让浏览器带 boundary）。
+
+## 2. 允许修改的文件
+
+- `TASK.md`（本文件，规划已写）
+- `src/.env.example`
+- `src/packages/shared/src/types/index.ts`
+- `src/packages/shared/src/schemas/index.ts`
+- `src/apps/api/src/db/schema.ts`
+- `src/apps/api/src/config/index.ts`
+- `src/apps/api/src/adapters/s3/index.ts`（新建）
+- `src/apps/api/src/modules/chat/service.ts`
+- `src/apps/api/src/modules/chat/routes.ts`
+- `src/apps/api/src/adapters/text-model/index.ts`
+- `src/apps/api/src/modules/export/service.ts`
+- `src/apps/api/test/chat-routes.test.ts`
+- `src/apps/api/test/chat-service.test.ts`
+- `src/apps/api/test/text-model-adapter.test.ts`
+- `src/apps/api/test/chat-attachments.test.ts`（新建）
+- `src/apps/api/test/s3-sigv4.test.ts`（新建）
+- `src/apps/api/test/phase6-export.test.ts`（只补 `chatAttachments` / `backupNote` 断言，不改 Phase 6 语义）
+- `src/apps/web/src/lib/api.ts`
+- `src/apps/web/src/features/chat/ChatPage.tsx`
+- `src/apps/web/src/features/chat/ChatPage.css`
+
+禁止改：真实 `.env`、package.json / lock、认证、学生/语音/记录/AI、`complete()` 行为、其它文档。`server.ts` 仅当必须注册 parser；优先在 `chatRoutes` 内加 multipart parser。
+
+## 3. Leaf 顺序（禁止并行改同一文件）
+
+| ID | 内容 | 验证 |
 | --- | --- | --- |
-| `GET /api/chat/models` | 无 | `ChatModelList` |
+| CI-01 | shared 类型 + parser | `npm run lint --workspace packages/shared` |
+| CI-02 | schema / config / s3 adapter | `npm run lint --workspace apps/api` + s3 单测 |
+| CI-03 | chat service/routes/export + 附件测试 | chat + export + attachments 测试 |
+| CI-04 | Doubao `chat()` 多模态 | text-model-adapter 测试含 complete json_object |
+| CI-05 | ChatPage + api client | `npm run lint --workspace apps/web` |
 
-未登录 HTTP 401，错误形与现网一致。成功 `ok(data)`。
+全量（`src/`）：
 
-### 1.5 前端
+```
+npm run build && npm run lint && npm run test --workspaces
+```
 
-`ChatPage` 在发送行增加 `<select aria-label="选择对话模型">`。进入对话页拉一次 `GET /api/chat/models`。选中值存 `localStorage` 键 `bzr.chat.model`。若缓存 id 不在新列表中，回退到列表第一项。发送与重试都带当前 `model`。生成中与 `mockBlocked` 时禁用 select。`textModelMock && !feedbackMode` 仍整页停用输入，不必强求拉列表。375px 下 select 不得撑出横向滚动。不新增依赖、不引入 SVG 图标库。
+必须覆盖：未登录 401；未配置存储不假装成功；类型/大小 400；upload+send 后详情带 `attachments.url`；无图 `chat()` body 仍是 string content；有图为 `image_url`；`complete()` 仍 `json_object`。测试自然结束。
 
-### 1.6 缓存
+## 4. 验收与风险
 
-`listModels` 允许进程内 TTL 60 秒缓存，key 为 endpoint+默认模型。测试必须可注入 fetch，且 `beforeEach` 后不得串到真实网络。禁止把缓存写进 SQLite 或 localStorage 以外的前端键。
-
-## 2. Large-part plan
-
-| ID | 所有权边界 | 依赖 | 独立验收 |
-| --- | --- | --- | --- |
-| `P8-LP1` 合同 | shared 类型/parser | 首先 | send/retry 可选 model；未知键仍拒绝 |
-| `P8-LP2` adapter | `listModels` + `chat({model})` | LP1 | complete 不变；Mock 不联网；URL 不含 completions/models |
-| `P8-LP3` 后端 | chat service/routes/tests | LP1/2 | 鉴权、列表降级、非法 model 400、chat() 收到所选 id |
-| `P8-LP4` 前端 | ChatPage/api/css | LP3 | select、localStorage、send/retry 带 model |
-
-固定顺序：`P8-01 -> P8-02 -> P8-03 -> P8-04`。禁止并行。
-
-## 3. Leaf-task plan
-
-### `P8-01` Shared 可选 model 合同
-
-- **Parent/依赖**：`P8-LP1`；无上游。
-- **背景/目标**：发送/重试增加可选 `model`，并导出列表类型。
-- **精确允许修改**：
-  - `src/packages/shared/src/types/index.ts`
-  - `src/packages/shared/src/schemas/index.ts`
-- **禁止范围**：禁止改 app、DB、测试、依赖；不加 Zod；不改旧 Phase 4/5 parser。
-- **步骤**：1) 增加 `ChatModelOption`/`ChatModelList`，给 send/retry 加可选 `model`；2) key set 加入 `model`；3) 省略合法，非法/空白/超长/非法字符拒绝。
-- **期望/边界**：`{content, clientRequestId}` 仍通过；带合法 `model` 通过；`model:""`/`null`/`gpt 5` 拒绝；未知字段拒绝。
-- **验证**（`src/`）：`npm run lint --workspace packages/shared`
-- **验收**：退出码 0；仅两允许文件有 diff。
-- **输出格式**：修改文件；类型/parser；验证命令和退出码；不得提交。
-- **回滚**：恢复这两文件到 `34094ef`。
-
-### `P8-02` listModels 与 chat model 覆盖
-
-- **Parent/依赖**：`P8-LP2`；依赖 `P8-01`。
-- **精确允许修改**：
-  - `src/apps/api/src/adapters/text-model/index.ts`
-  - `src/apps/api/test/text-model-adapter.test.ts`
-- **禁止范围**：禁止改 AI service、Phase 4/5 测试、config、`.env`、DB、web、依赖；禁止删弱现有 complete 测试；禁止 `complete()` 增加 model 参数。
-- **步骤**：1) 导出 `resolveModelsUrl`；2) interface/Mock/Doubao 增加 `listModels()`；3) `chat()` 增加可选 `model`，写入 JSON `model`；4) 测试 URL 变换（含 `/v1/chat/completions` → `/v1/models`）、列表解析、默认 id 前置、失败不泄钥、Mock 不 fetch、`chat({model})` 覆盖、无 model 仍用构造器值、complete 仍 `json_object` 且 model 为构造器值。
-- **验证**（`src/`）：
-  ```powershell
-  npm run lint --workspace apps/api
-  npm run test --workspace apps/api -- test/text-model-adapter.test.ts
-  ```
-- **验收**：命令 0，测试实际执行 >0 且自然结束。
-- **不得提交**。
-
-### `P8-03` chat 列表 API 与发送校验
-
-- **Parent/依赖**：`P8-LP3`；依赖 `P8-01`、`P8-02`。
-- **精确允许修改**：
-  - `src/apps/api/src/modules/chat/service.ts`
-  - `src/apps/api/src/modules/chat/routes.ts`
-  - `src/apps/api/test/chat-service.test.ts`
-  - `src/apps/api/test/chat-routes.test.ts`
-- **禁止范围**：禁止改 auth/shared/adapter/db/export、学生/记录/提醒/语音/AI 确认、`.env`、依赖、`server.ts`（除非必须注册新路径；本 leaf 只在已注册的 `chatRoutes` 内加 GET）。禁止 chat import 学生/语音模块。
-- **步骤**：1) `ChatAdapter` 增加 `listModels`；2) `listModels()` / `sendMessage` / `retryMessage` 接可选 model 并传入 `chat`；3) `GET /api/chat/models` + `requireAuth`；4) 路由注入类型同步；5) 测试：未登录 401；Mock 列表 `[{id:"mock"}]`；注入列表后 send 把该 id 传给 chat；未知 model 400 `模型不可用。`；省略 model 用默认；list 失败仍 200 且仅默认项；旧发送合同无 model 仍 201。
-- **验证**（`src/`）：
-  ```powershell
-  npm run lint --workspace apps/api
-  npm run test --workspace apps/api -- test/chat-service.test.ts test/chat-routes.test.ts test/text-model-adapter.test.ts
-  npm run test --workspace apps/api -- test/ai-confirmation.test.ts test/ai-confirmation-routes.test.ts test/phase5-record-query.test.ts
-  ```
-- **验收**：命令 0，chat 测试实际执行 >0，自然结束。Phase 4/5 回归不变。
-- **不得提交**。
-
-### `P8-04` 对话页模型选择器
-
-- **Parent/依赖**：`P8-LP4`；依赖 `P8-03`。
-- **精确允许修改**：
-  - `src/apps/web/src/lib/api.ts`
-  - `src/apps/web/src/features/chat/ChatPage.tsx`
-  - `src/apps/web/src/features/chat/ChatPage.css`
-- **禁止范围**：禁止改 AppShell、主页语音、QueryPanel、学生页、preferences 的 Phase 4/5 语义、后端/shared、依赖。
-- **步骤**：1) `getChatModels`；`sendChatMessage`/`retryChatMessage` 入参增加可选 `model`；2) ChatPage 拉列表、select、localStorage `bzr.chat.model`、send/retry 带 id；3) CSS 使 375px 不横向滚动；4) 生成中与 mockBlocked 禁用。
-- **验证**（`src/`）：
-  ```powershell
-  npm run lint --workspace apps/web
-  npm run build --workspace apps/web
-  ```
-- **验收**：退出码 0；仅三允许文件有 diff。
-- **不得提交**。
-
-## 4. 实施者强制规则
-
-- 严格按当前 leaf 的允许文件修改，不得提前改下一 leaf。
-- 不得 `git commit` / `git push`。
-- 不得使用 `--test-force-exit`、`process.exit()`、`unref()` 掩盖泄漏。
-- 不得修改 `.env` 或打印 `TEXT_MODEL_API_KEY`。
-- 验证必须自然结束。报告：修改文件、验证退出码、风险、未覆盖项。
-
-## 5. 明确禁止事项
-
-- 禁止让 `complete()` 失去 `json_object` 或随 UI 换模型。
-- 禁止前端直连 `TEXT_MODEL_ENDPOINT`。
-- 禁止对话写入学生档案或读取学生表。
-- 禁止新增依赖。
-- 禁止夹带语音输入。
-- 禁止未审核即提交。
+- 无 `S3_PUBLIC_BASE_URL` 时模型能否拉到图，取决于预签名 URL 对云端可达（endpoint 必须是模型能访问的地址，不能是仅本机 MinIO 若模型在云端）。本 TASK 实现预签名；真实联调不在本期 Mock 验收范围。
+- 实施者报告：改动文件清单、验证退出码、上述风险、未覆盖项。不得 push。

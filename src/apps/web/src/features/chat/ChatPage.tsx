@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ChangeEvent,
   type KeyboardEvent,
 } from "react";
 import type {
@@ -19,6 +20,11 @@ type ChatPageProps = {
 };
 
 const CHAT_MODEL_STORAGE_KEY = "bzr.chat.model";
+const CHAT_SESSIONS_COLLAPSED_KEY = "bzr.chat.sessions.collapsed";
+const IMAGE_PLACEHOLDER = "（图片）";
+
+type PendingImage = { id: string; file: File; previewUrl: string };
+
 
 function isDesktopPointer(): boolean {
   if (typeof window === "undefined") return false;
@@ -62,12 +68,21 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
   const [statusMessage, setStatusMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [sessionPanelOpen, setSessionPanelOpen] = useState(false);
+  const [sessionsCollapsed, setSessionsCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem(CHAT_SESSIONS_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [optimisticUser, setOptimisticUser] = useState<ChatMessage | null>(null);
   const [models, setModels] = useState<Array<{ id: string }>>([]);
   const [selectedModel, setSelectedModel] = useState("");
   const [loadingModels, setLoadingModels] = useState(
     () => !(textModelMock && !feedbackMode),
   );
+  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  const [uploading, setUploading] = useState(false);
 
   const requestVersionRef = useRef(0);
   const detailVersionRef = useRef(0);
@@ -77,7 +92,9 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
   const activeClientRequestIdRef = useRef<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
-
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingImagesRef = useRef<PendingImage[]>([]);
+  pendingImagesRef.current = pendingImages;
   const mockBlocked = textModelMock && !feedbackMode;
   const mockFeedback = textModelMock && feedbackMode;
 
@@ -89,6 +106,9 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
       abortRef.current?.abort();
       abortRef.current = null;
       activeClientRequestIdRef.current = null;
+      for (const item of pendingImagesRef.current) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
     };
   }, []);
 
@@ -236,6 +256,8 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
     setOptimisticUser(null);
     setStatusMessage("");
     setDraft("");
+    for (const item of pendingImages) URL.revokeObjectURL(item.previewUrl);
+    setPendingImages([]);
     activeIdRef.current = conversationId;
     setActiveId(conversationId);
     await loadDetail(conversationId);
@@ -308,16 +330,28 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
     }
   };
 
+  const clearPendingImages = () => {
+    for (const item of pendingImagesRef.current) {
+      URL.revokeObjectURL(item.previewUrl);
+    }
+    setPendingImages([]);
+  };
+
   const runGeneration = async (params: {
     mode: "send" | "retry";
     content?: string;
     messageId?: string;
   }) => {
-    if (!activeId || generating) return;
+    if (!activeId || generating || uploading) return;
 
     const content = (params.content ?? "").trim();
+    const files = params.mode === "send" ? pendingImages : [];
     if (params.mode === "send") {
-      if (content.length === 0 || content.length > 4000) {
+      if (content.length === 0 && files.length === 0) {
+        setErrorMessage("请输入文字或添加图片。");
+        return;
+      }
+      if (content.length > 4000) {
         setErrorMessage("请输入 1 到 4000 个字符的内容。");
         return;
       }
@@ -332,18 +366,41 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
     setErrorMessage("");
     setStatusMessage("");
 
+    let uploaded: Array<{ id: string; url: string; contentType: string }> = [];
+    if (params.mode === "send" && files.length > 0) {
+      setUploading(true);
+      try {
+        for (const item of files) {
+          uploaded.push(await api.uploadChatAttachment(item.file));
+        }
+      } catch (error) {
+        if (!mountedRef.current || version !== requestVersionRef.current) return;
+        setErrorMessage(
+          error instanceof Error ? error.message : "图片上传失败。",
+        );
+        setGenerating(false);
+        setUploading(false);
+        abortRef.current = null;
+        activeClientRequestIdRef.current = null;
+        return;
+      }
+      setUploading(false);
+    }
+
     if (params.mode === "send") {
       const optimistic: ChatMessage = {
         id: `optimistic_${clientRequestId}`,
         conversationId: activeId,
         role: "user",
-        content,
+        content: content || (uploaded.length > 0 ? IMAGE_PLACEHOLDER : content),
         status: "completed",
         clientRequestId,
         createdAt: new Date().toISOString(),
+        attachments: uploaded,
       };
       setOptimisticUser(optimistic);
       setDraft("");
+      clearPendingImages();
     }
 
     try {
@@ -352,8 +409,12 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
           content: string;
           clientRequestId: string;
           model?: string;
+          attachmentIds?: string[];
         } = { content, clientRequestId };
         if (selectedModel.trim()) payload.model = selectedModel.trim();
+        if (uploaded.length > 0) {
+          payload.attachmentIds = uploaded.map((item) => item.id);
+        }
         await api.sendChatMessage(activeId, payload, {
           signal: controller.signal,
         });
@@ -470,15 +531,37 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
       }
     }
   };
-
   const handleSend = () => {
-    if (mockBlocked || generating || !activeId) return;
+    if (mockBlocked || generating || uploading || !activeId) return;
     void runGeneration({ mode: "send", content: draft });
   };
 
   const handleRetry = (messageId: string) => {
     if (mockBlocked || generating || !activeId) return;
     void runGeneration({ mode: "retry", messageId });
+  };
+
+  const handlePickImages = (event: ChangeEvent<HTMLInputElement>) => {
+    const chosen = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (chosen.length === 0) return;
+    setPendingImages((prev) => {
+      const room = Math.max(0, 4 - prev.length);
+      const added = chosen.slice(0, room).map((file) => ({
+        id: crypto.randomUUID(),
+        file,
+        previewUrl: URL.createObjectURL(file),
+      }));
+      return [...prev, ...added];
+    });
+  };
+
+  const handleRemovePending = (id: string) => {
+    setPendingImages((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
   };
 
   const handleStop = async () => {
@@ -538,8 +621,10 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
     );
 
   const inputDisabled =
-    mockBlocked || generating || !activeId || loadingList || loadingDetail;
+    mockBlocked || generating || uploading || !activeId || loadingList || loadingDetail;
   const sessionControlsDisabled = generating || loadingList;
+  const sendDisabled =
+    inputDisabled || (draft.trim().length === 0 && pendingImages.length === 0);
 
   return (
     <main className="chat-page page-layout">
@@ -597,19 +682,45 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
         </div>
       )}
 
-      <div className="chat-layout">
+      <div
+        className={`chat-layout${sessionsCollapsed ? " chat-layout--sessions-collapsed" : ""}`}
+      >
         <aside
           className={`chat-session-panel${sessionPanelOpen ? " chat-session-panel--open" : ""}`}
+          id="chat-session-panel"
           aria-label="会话列表"
         >
           <div className="chat-session-panel__top">
-            <strong>会话</strong>
+            <strong className="chat-session-panel__title">会话</strong>
             <button
               type="button"
               className="text-button chat-session-panel__close"
               onClick={() => setSessionPanelOpen(false)}
             >
               关闭
+            </button>
+            <button
+              type="button"
+              className="text-button chat-session-panel__collapse"
+              aria-expanded={!sessionsCollapsed}
+              aria-controls="chat-session-panel"
+              aria-label={sessionsCollapsed ? "展开会话列表" : "收起会话列表"}
+              onClick={() => {
+                setSessionsCollapsed((current) => {
+                  const next = !current;
+                  try {
+                    window.localStorage.setItem(
+                      CHAT_SESSIONS_COLLAPSED_KEY,
+                      next ? "1" : "0",
+                    );
+                  } catch {
+                    /* ignore quota / private mode */
+                  }
+                  return next;
+                });
+              }}
+            >
+              {sessionsCollapsed ? "»" : "«"}
             </button>
           </div>
           <div className="chat-session-list">
@@ -686,9 +797,22 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
                       </button>
                     </div>
                   )}
-                {message.content != null && message.content !== "" && (
-                  <pre className="chat-message__content">{message.content}</pre>
-                )}
+                {(message.attachments ?? []).map((item) => (
+                  <img
+                    key={item.id}
+                    className="chat-message__image"
+                    src={item.url}
+                    alt=""
+                  />
+                ))}
+                {message.content != null &&
+                  message.content !== "" &&
+                  !(
+                    message.content === IMAGE_PLACEHOLDER &&
+                    (message.attachments ?? []).length > 0
+                  ) && (
+                    <pre className="chat-message__content">{message.content}</pre>
+                  )}
                 {message.role === "assistant" &&
                   message.status === "completed" &&
                   message.content && (
@@ -708,9 +832,24 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
                 <div className="chat-message__meta">
                   <span>我</span>
                 </div>
-                <pre className="chat-message__content">
-                  {optimisticUser.content}
-                </pre>
+                {(optimisticUser.attachments ?? []).map((item) => (
+                  <img
+                    key={item.id}
+                    className="chat-message__image"
+                    src={item.url}
+                    alt=""
+                  />
+                ))}
+                {optimisticUser.content != null &&
+                  optimisticUser.content !== "" &&
+                  !(
+                    optimisticUser.content === IMAGE_PLACEHOLDER &&
+                    (optimisticUser.attachments ?? []).length > 0
+                  ) && (
+                    <pre className="chat-message__content">
+                      {optimisticUser.content}
+                    </pre>
+                  )}
               </article>
             )}
 
@@ -727,6 +866,24 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
           </div>
 
           <div className="chat-composer">
+            {pendingImages.length > 0 && (
+              <div className="chat-composer__thumbs">
+                {pendingImages.map((item) => (
+                  <div key={item.id} className="chat-composer__thumb">
+                    <img src={item.previewUrl} alt="" />
+                    <button
+                      type="button"
+                      className="chat-composer__thumb-remove"
+                      aria-label="去掉图片"
+                      onClick={() => handleRemovePending(item.id)}
+                      disabled={inputDisabled}
+                    >
+                      去掉
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea
               aria-label="输入对话内容"
               value={draft}
@@ -764,6 +921,25 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
                   ))
                 )}
               </select>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={handlePickImages}
+              />
+              <button
+                type="button"
+                className="secondary-button"
+                aria-label="添加图片"
+                disabled={
+                  inputDisabled || pendingImages.length >= 4 || generating
+                }
+                onClick={() => fileInputRef.current?.click()}
+              >
+                图片
+              </button>
               {generating ? (
                 <button
                   type="button"
@@ -777,9 +953,9 @@ export function ChatPage({ feedbackMode, textModelMock }: ChatPageProps) {
                   type="button"
                   className="primary-button"
                   onClick={handleSend}
-                  disabled={inputDisabled}
+                  disabled={sendDisabled}
                 >
-                  发送
+                  {uploading ? "上传中" : "发送"}
                 </button>
               )}
             </div>

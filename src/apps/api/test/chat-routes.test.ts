@@ -15,7 +15,7 @@ type ChatFactory = () => {
   chat: (input: {
     messages: Array<{
       role: "system" | "user" | "assistant";
-      content: string;
+      content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
     }>;
     model?: string;
     signal?: AbortSignal;
@@ -114,8 +114,9 @@ describe("chat routes", () => {
         url: "/api/chat/conversations/chat_x/generations/req_3/stop",
       },
       { method: "GET", url: "/api/chat/models" },
+      { method: "POST", url: "/api/chat/attachments" },
+      { method: "GET", url: "/api/chat/attachments/att_x" },
     ];
-
     for (const item of urls) {
       const response = await inject(item.method, item.url, item.body, false);
       assert.equal(response.statusCode, 401);

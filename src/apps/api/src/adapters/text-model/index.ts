@@ -1,3 +1,9 @@
+export type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+export type ChatModelContent = string | ChatContentPart[];
+
 export interface TextModelAdapter {
   complete(input: {
     systemPrompt: string;
@@ -8,7 +14,7 @@ export interface TextModelAdapter {
     signal?: AbortSignal;
   }): Promise<string>;
   chat(input: {
-    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+    messages: Array<{ role: "system" | "user" | "assistant"; content: ChatModelContent }>;
     temperature?: number;
     maxTokens?: number;
     model?: string;
@@ -96,7 +102,7 @@ export class MockTextModelAdapter implements TextModelAdapter {
   }
 
   async chat(input: {
-    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+    messages: Array<{ role: "system" | "user" | "assistant"; content: ChatModelContent }>;
     temperature?: number;
     maxTokens?: number;
     model?: string;
@@ -109,7 +115,7 @@ export class MockTextModelAdapter implements TextModelAdapter {
     for (let i = input.messages.length - 1; i >= 0; i -= 1) {
       const message = input.messages[i];
       if (message?.role === "user") {
-        lastUser = message.content;
+        lastUser = chatContentText(message.content);
         break;
       }
     }
@@ -214,6 +220,14 @@ function parsePhase5Context(message: string): { studentId: string; records: Phas
     studentId: string;
     records: Phase5MockRecord[];
   };
+}
+
+function chatContentText(content: ChatModelContent): string {
+  if (typeof content === "string") return content;
+  return content
+    .filter((part): part is { type: "text"; text: string } => part.type === "text")
+    .map((part) => part.text)
+    .join("");
 }
 
 function extractTranscript(message: string): string {
@@ -335,7 +349,7 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
   }
 
   async chat(input: {
-    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+    messages: Array<{ role: "system" | "user" | "assistant"; content: ChatModelContent }>;
     temperature?: number;
     maxTokens?: number;
     model?: string;
@@ -344,7 +358,7 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
     const fetchImpl = this.deps.fetchImpl ?? fetch;
     const body: {
       model: string;
-      messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+      messages: Array<{ role: "system" | "user" | "assistant"; content: ChatModelContent }>;
       temperature: number;
       max_tokens?: number;
     } = {

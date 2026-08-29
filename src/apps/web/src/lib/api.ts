@@ -17,6 +17,7 @@ import type {
   BackupStatus,
   BackupCreateResult,
   DiagnosticSummary,
+  ChatAttachmentView,
   ChatConversation,
   ChatConversationDetail,
   ChatMessage,
@@ -50,10 +51,13 @@ async function request<T>(
   options: RequestInit = {},
 ): Promise<T> {
   const headers = new Headers(options.headers);
-  if (options.body != null && !headers.has("Content-Type")) {
+  if (
+    options.body != null &&
+    !headers.has("Content-Type") &&
+    !(options.body instanceof FormData)
+  ) {
     headers.set("Content-Type", "application/json");
   }
-
   const res = await fetch(`${BASE_URL}${path}`, {
     credentials: "include",
     ...options,
@@ -317,9 +321,23 @@ export const api = {
 
   getChatModels: () => request<ChatModelList>("/chat/models"),
 
+  uploadChatAttachment: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return request<ChatAttachmentView>("/chat/attachments", {
+      method: "POST",
+      body,
+    });
+  },
+
   sendChatMessage: (
     id: string,
-    input: { content: string; clientRequestId: string; model?: string },
+    input: {
+      content: string;
+      clientRequestId: string;
+      model?: string;
+      attachmentIds?: string[];
+    },
     options?: { signal?: AbortSignal },
   ) =>
     request<{ userMessage: ChatMessage; assistantMessage: ChatMessage }>(

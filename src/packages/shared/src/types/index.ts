@@ -296,6 +296,12 @@ export interface ChatConversation {
   updatedAt: string;
 }
 
+export interface ChatAttachmentView {
+  id: string;
+  url: string;
+  contentType: string;
+}
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -304,6 +310,7 @@ export interface ChatMessage {
   status: ChatMessageStatus;
   clientRequestId: string | null;
   createdAt: string;
+  attachments: ChatAttachmentView[];
 }
 
 export interface ChatConversationDetail {
@@ -323,11 +330,20 @@ export interface ChatSendMessageRequest {
   content: string;
   clientRequestId: string;
   model?: string;
+  attachmentIds?: string[];
 }
 
 export interface ChatRetryMessageRequest {
   clientRequestId: string;
   model?: string;
+}
+
+export interface ChatAttachmentExport {
+  id: string;
+  key: string;
+  contentType: string;
+  size: number;
+  messageId: string | null;
 }
 
 
@@ -347,6 +363,8 @@ export interface FullDataExport extends DataExportMeta {
   voiceSessions: unknown[];
   chatConversations: unknown[];
   chatMessages: unknown[];
+  chatAttachments: ChatAttachmentExport[];
+  backupNote: string;
 }
 
 export interface StudentDataExport extends DataExportMeta {
