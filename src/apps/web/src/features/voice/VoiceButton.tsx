@@ -4,11 +4,13 @@ import {
   type VoicePressMode,
 } from "../../lib/voice-press-policy";
 import type { VoiceRecorderState } from "./types";
+import type { CapturePurpose } from "../../lib/student-match";
 
 const HOLD_MS = 280;
 
 interface VoiceButtonProps {
   state: VoiceRecorderState;
+  purpose?: CapturePurpose;
   disabled?: boolean;
   onPressStart: () => void;
   onPressEnd: () => void;
@@ -17,6 +19,7 @@ interface VoiceButtonProps {
 
 export function VoiceButton({
   state,
+  purpose = "record",
   disabled = false,
   onPressStart,
   onPressEnd,
@@ -141,8 +144,8 @@ export function VoiceButton({
 
   const buttonText = disabled
     ? "模拟识别已停用"
-    : getButtonText(state, mode);
-  const buttonClass = `${getButtonClass(state)}${disabled ? " voice-button--disabled" : ""}`;
+    : getButtonText(state, mode, purpose);
+  const buttonClass = `${getButtonClass(state, purpose)}${disabled ? " voice-button--disabled" : ""}`;
 
   return (
     <div className="voice-button-wrapper">
@@ -163,22 +166,24 @@ export function VoiceButton({
 function getButtonText(
   state: VoiceRecorderState,
   mode: VoicePressMode,
+  purpose: CapturePurpose,
 ): string {
-  if (state === "stopping") return "整理中...";
+  if (state === "stopping") return purpose === "query" ? "查询中..." : "整理中...";
   if (state === "connecting" || state === "requesting_permission") {
     return "正在开始...";
   }
   if (state === "recording") {
     return mode === "toggle" ? "点击结束" : "松开结束";
   }
-  if (state === "transcribing_done") return "点击或按住说话";
-  return "点击或按住说话";
+  return purpose === "query" ? "点击或按住查询" : "点击或按住说话";
 }
 
-function getButtonClass(state: VoiceRecorderState): string {
+function getButtonClass(state: VoiceRecorderState, purpose: CapturePurpose): string {
   const base = "voice-button";
   if (state === "recording") return `${base} voice-button--recording`;
-  if (state === "transcribing_done") return `${base} voice-button--success`;
   if (state === "permission_denied") return `${base} voice-button--error`;
-  return base;
+  if (state === "transcribing_done") {
+    return purpose === "query" ? `${base} voice-button--query` : `${base} voice-button--success`;
+  }
+  return purpose === "query" ? `${base} voice-button--query` : base;
 }

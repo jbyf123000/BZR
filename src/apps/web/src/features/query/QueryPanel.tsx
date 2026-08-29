@@ -8,7 +8,7 @@ function detailsCategory(details: unknown): string | undefined {
   return typeof details.category === "string" ? details.category : undefined;
 }
 
-function generationErrorMessage(error: unknown): string {
+export function generationErrorMessage(error: unknown): string {
   if (!(error instanceof ApiClientError)) {
     return error instanceof Error ? error.message : "请求失败，请稍后重试。";
   }
@@ -56,6 +56,31 @@ function CitationList({ citations, onOpen }: { citations: RecordCitation[]; onOp
 
 function CitedSection({ title, items, onOpen }: { title: string; items: CitedText[]; onOpen: (id: string) => void }) {
   return <section className="query-result__section"><h4>{title}</h4>{items.length === 0 ? <p className="query-muted">暂无内容。</p> : <ul>{items.map((item, index) => <li key={`${title}-${index}`}><span>{item.text}</span><CitationList citations={item.citations} onOpen={onOpen} /></li>)}</ul>}</section>;
+}
+
+export function SituationResultView({
+  result,
+  onOpen,
+}: {
+  result: StudentSituationResult;
+  onOpen: (id: string) => void;
+}) {
+  return (
+    <div className="query-result">
+      <h3>近况查询结果</h3>
+      <ContextNotice context={result.context} />
+      {result.insufficientData ? (
+        <p className="query-empty">当前记录不足，未生成趋势或推测。</p>
+      ) : (
+        <>
+          <CitedSection title="近期事实" items={result.facts} onOpen={onOpen} />
+          <CitedSection title="可能相关线索（不是事实）" items={result.possibleClues} onOpen={onOpen} />
+          <CitedSection title="待确认事项" items={result.pendingConfirmations} onOpen={onOpen} />
+        </>
+      )}
+      <p className="query-review">{result.reviewPrompt}</p>
+    </div>
+  );
 }
 
 export function QueryPanel({ studentId, records, selectedRecordIds, timeRange, feedbackMode, textModelMock }: {
@@ -121,7 +146,7 @@ export function QueryPanel({ studentId, records, selectedRecordIds, timeRange, f
     {citationLoading && <div className="query-muted" role="status">正在加载引用记录...</div>}
     {citationNotice && <div className="form-error" role="alert">{citationNotice}</div>}
     {citationRecord && <div className="query-citation-detail"><strong>{citationRecord.title}</strong><p>{citationRecord.summary}</p><p><strong>raw transcript：</strong>{citationRecord.rawTranscript || "无"}</p><p><strong>normalized text：</strong>{citationRecord.normalizedText || "无"}</p><small>recordId：{citationRecord.id} · {citationRecord.type} · {citationRecord.confirmedByTeacher ? "已确认" : "待确认"}</small></div>}
-    {queryResult && <div className="query-result"><h3>近况查询结果</h3><ContextNotice context={queryResult.context} />{queryResult.insufficientData ? <p className="query-empty">当前记录不足，未生成趋势或推测。</p> : <><CitedSection title="近期事实" items={queryResult.facts} onOpen={openCitation} /><CitedSection title="可能相关线索（不是事实）" items={queryResult.possibleClues} onOpen={openCitation} /><CitedSection title="待确认事项" items={queryResult.pendingConfirmations} onOpen={openCitation} /></>}<p className="query-review">{queryResult.reviewPrompt}</p></div>}
+    {queryResult && <SituationResultView result={queryResult} onOpen={openCitation} />}
     {talkCard && <div className="query-result"><h3>谈话前卡片</h3><ContextNotice context={talkCard.context} /><CitedSection title="近期事实" items={talkCard.recentFacts} onOpen={openCitation} /><CitedSection title="已采取行动" items={talkCard.actionsTaken} onOpen={openCitation} /><CitedSection title="待确认事项" items={talkCard.pendingConfirmations} onOpen={openCitation} /><section className="query-result__section"><h4>建议提问（不是事实）</h4><ul>{talkCard.suggestedQuestions.map((question) => <li key={question}>{question}</li>)}</ul></section><p className="query-review">{talkCard.reviewPrompt}</p></div>}
     <div className="query-result query-result--draft">
       <header><h3>家校沟通草稿</h3><span>不含发送动作</span></header>

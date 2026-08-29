@@ -1,11 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Class, ConfirmationDraft, Student } from "@bzr/shared";
+import type {
+  Class,
+  ConfirmationDraft,
+  Student,
+  StudentCandidate,
+  StudentRecord,
+  StudentSituationResult,
+} from "@bzr/shared";
 import type { InputMode } from "../../lib/preferences";
 import { api } from "../../lib/api";
+import {
+  homeCaptureAction,
+  matchStudentsFromTranscript,
+  type CapturePurpose,
+} from "../../lib/student-match";
 import {
   ConfirmationCard,
   type ConfirmationCardValues,
 } from "../confirmation/ConfirmationCard";
+import {
+  generationErrorMessage,
+  SituationResultView,
+} from "../query/QueryPanel";
 import { LiveTranscript } from "./LiveTranscript";
 import { TextInputPanel } from "./TextInputPanel";
 import { UploadQueue } from "./UploadQueue";
@@ -31,6 +47,20 @@ interface PendingConfirmation {
   preparing: boolean;
   awaitingClassSelection: boolean;
   simulated: boolean;
+}
+
+interface PendingQuery {
+  transcript: string;
+  source: InputMode;
+  voiceSessionId: string | null;
+  matches: StudentCandidate[];
+  studentId: string;
+  loading: boolean;
+  error: string | null;
+  result: StudentSituationResult | null;
+  citationRecord: StudentRecord | null;
+  citationNotice: string;
+  citationLoading: boolean;
 }
 
 const prepareJobs = new Map<string, AbortController>();
@@ -114,21 +144,7 @@ function localConfirmationDraft(
   transcript: string,
   students: Student[],
 ): ConfirmationDraft {
-  const candidates: ConfirmationDraft["studentCandidates"] = [];
-  const seen = new Set<string>();
-  for (const student of students) {
-    const hitName = transcript.includes(student.name);
-    const hitAlias = student.aliases.find((alias) => alias && transcript.includes(alias));
-    if (!hitName && !hitAlias) continue;
-    if (seen.has(student.id)) continue;
-    seen.add(student.id);
-    candidates.push({
-      studentId: student.id,
-      name: student.name,
-      confidence: hitName ? 0.95 : 0.85,
-      reason: hitName ? "姓名精确匹配" : `别名匹配：${hitAlias}`,
-    });
-  }
+  const candidates = matchStudentsFromTranscript(transcript, students);
   const compact = transcript.replace(/\s+/g, " ").trim();
   const title = !compact ? "学生动态" : compact.length <= 24 ? compact : compact.slice(0, 24);
   return {
@@ -184,6 +200,10 @@ export function HomePage({
   const [saving, setSaving] = useState(false);
   const [uploadQueueVersion, setUploadQueueVersion] = useState(0);
   const knownVoiceSessionIdsRef = useRef(new Set<string>());
+  const [capturePurpose, setCapturePurpose] = useState<CapturePurpose>("record");
+  const [pendingQuery, setPendingQuery] = useState<PendingQuery | null>(null);
+  const sessionPurposeRef = useRef<CapturePurpose>("record");
+  const queryGenRef = useRef(0);
 
   const addBubble = useCallback((text: string, source: InputMode) => {
     setBubbles((previous) => [
@@ -200,10 +220,91 @@ export function HomePage({
     ]);
   }, []);
 
+  const runHomeQuery = useCallback(
+    async (studentId: string, gen: number) => {
+      if (textModelMock && !feedbackMode) {
+        setPendingQuery((current) =>
+          current
+            ? {
+                ...current,
+                studentId,
+                loading: false,
+                error: "当前为模拟整理，仅试用反馈模式可用。",
+              }
+            : current,
+        );
+        return;
+      }
+      setPendingQuery((current) =>
+        current
+          ? { ...current, studentId, loading: true, error: null, result: null }
+          : current,
+      );
+      try {
+        const result = await api.queryStudent({
+          studentId,
+          timeRange: { preset: 30 },
+        });
+        if (gen !== queryGenRef.current) return;
+        setPendingQuery((current) =>
+          current ? { ...current, loading: false, result, error: null } : current,
+        );
+      } catch (requestError) {
+        if (gen !== queryGenRef.current) return;
+        setPendingQuery((current) =>
+          current
+            ? {
+                ...current,
+                loading: false,
+                error: generationErrorMessage(requestError),
+              }
+            : current,
+        );
+      }
+    },
+    [feedbackMode, textModelMock],
+  );
+
+  const beginHomeQuery = useCallback(
+    (transcript: string, source: InputMode, voiceSessionId: string | null) => {
+      const gen = ++queryGenRef.current;
+      const matches = matchStudentsFromTranscript(transcript, students);
+      const uniqueId = matches.length === 1 ? matches[0]!.studentId : "";
+      const classError = selectedClassId
+        ? null
+        : classes.length === 0
+          ? "请先创建班级和学生后再查询。"
+          : "请先选择班级后再查询。";
+      setPendingQuery({
+        transcript,
+        source,
+        voiceSessionId,
+        matches,
+        studentId: uniqueId,
+        loading: false,
+        error: classError,
+        result: null,
+        citationRecord: null,
+        citationNotice: "",
+        citationLoading: false,
+      });
+      addBubble(`查询：${transcript}`, source);
+      if (uniqueId && selectedClassId) {
+        void runHomeQuery(uniqueId, gen);
+      }
+    },
+    [addBubble, classes.length, runHomeQuery, selectedClassId, students],
+  );
+
   const pending = pendingConfirmations[0] ?? null;
 
   const handleVoiceCompleted = useCallback(
-    (rawTranscript: string, voiceSessionId: string, simulated = false) => {
+    (
+      rawTranscript: string,
+      voiceSessionId: string,
+      simulated = false,
+      purpose?: CapturePurpose,
+    ) => {
       if (
         !rawTranscript.trim() ||
         !voiceSessionId ||
@@ -212,6 +313,11 @@ export function HomePage({
         return;
       }
       knownVoiceSessionIdsRef.current.add(voiceSessionId);
+      const resolvedPurpose = purpose ?? sessionPurposeRef.current;
+      if (homeCaptureAction(resolvedPurpose) === "query") {
+        beginHomeQuery(rawTranscript, "voice", voiceSessionId);
+        return;
+      }
       setPendingConfirmations((current) => [
         ...current,
         {
@@ -225,7 +331,7 @@ export function HomePage({
         },
       ]);
     },
-    [classesLoaded, selectedClassId],
+    [beginHomeQuery, classesLoaded, selectedClassId],
   );
 
   const handleVoiceCompletedRef = useRef(handleVoiceCompleted);
@@ -431,11 +537,47 @@ export function HomePage({
     };
   }, [pendingSessionId]);
 
+  useEffect(() => {
+    if (!pendingQuery || pendingQuery.loading || pendingQuery.result || pendingQuery.studentId) {
+      return;
+    }
+    if (!selectedClassId) return;
+    const matches = matchStudentsFromTranscript(pendingQuery.transcript, students);
+    const uniqueId = matches.length === 1 ? matches[0]!.studentId : "";
+    if (uniqueId) {
+      const gen = ++queryGenRef.current;
+      setPendingQuery((current) =>
+        current && !current.studentId && !current.result
+          ? { ...current, matches, studentId: uniqueId, error: null }
+          : current,
+      );
+      void runHomeQuery(uniqueId, gen);
+      return;
+    }
+    setPendingQuery((current) => {
+      if (!current || current.studentId || current.result || current.loading) return current;
+      const same =
+        current.matches.length === matches.length &&
+        current.matches.every((item, index) => item.studentId === matches[index]?.studentId);
+      if (same && !current.error) return current;
+      return { ...current, matches, error: null };
+    });
+  }, [pendingQuery, runHomeQuery, selectedClassId, students]);
+
   const handleModeChange = (mode: InputMode) => {
     if (mode === inputMode) return;
     stream.cancel();
     recorder.cancel();
     setInputMode(mode);
+  };
+  const handlePurposeChange = (purpose: CapturePurpose) => {
+    if (purpose === capturePurpose) return;
+    if (saving || pending) return;
+    stream.cancel();
+    recorder.cancel();
+    queryGenRef.current += 1;
+    setPendingQuery(null);
+    setCapturePurpose(purpose);
   };
   const handleClassChange = (classId: string) => {
     if (saving) return;
@@ -502,6 +644,54 @@ export function HomePage({
     );
   };
 
+  const openHomeQueryCitation = async (recordId: string) => {
+    const studentId = pendingQuery?.studentId;
+    if (!studentId) return;
+    setPendingQuery((current) =>
+      current
+        ? {
+            ...current,
+            citationLoading: true,
+            citationRecord: null,
+            citationNotice: "",
+          }
+        : current,
+    );
+    try {
+      const record = await api.getRecordById(recordId, studentId);
+      setPendingQuery((current) =>
+        current
+          ? {
+              ...current,
+              citationLoading: false,
+              citationRecord: record,
+              citationNotice: "已加载引用记录详情。",
+            }
+          : current,
+      );
+    } catch {
+      setPendingQuery((current) =>
+        current
+          ? {
+              ...current,
+              citationLoading: false,
+              citationNotice:
+                "引用记录已删除、越权或不属于当前学生，当前不可用。",
+            }
+          : current,
+      );
+    }
+  };
+
+  const purposeLocked = saving || Boolean(pending);
+  const queryPickerStudents =
+    pendingQuery && pendingQuery.matches.length > 1
+      ? students.filter((item) =>
+          pendingQuery.matches.some((match) => match.studentId === item.id),
+        )
+      : students;
+  const isQuery = capturePurpose === "query";
+
   const { state } = stream;
   const displayTranscript =
     stream.partialTranscript ||
@@ -514,37 +704,73 @@ export function HomePage({
     <main className="home-page page-layout">
       <header className="page-header home-header">
         <div>
-          <p className="page-eyebrow">快速记录</p>
-          <h1>今天想记下什么？</h1>
-          <p>用语音或文字记下学生动态，稍后再整理归档。</p>
+          <p className="page-eyebrow">{isQuery ? "快速查询" : "快速记录"}</p>
+          <h1>{isQuery ? "今天想查谁？" : "今天想记下什么？"}</h1>
+          <p>
+            {isQuery
+              ? "说出学生姓名，查询近 30 天已确认记录。不会写入档案。"
+              : "用语音或文字记下学生动态，稍后再整理归档。"}
+          </p>
         </div>
-        <div className="input-mode-switch" role="tablist" aria-label="输入方式">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={inputMode === "voice"}
-            className={
-              inputMode === "voice"
-                ? "input-mode-switch__item input-mode-switch__item--active"
-                : "input-mode-switch__item"
-            }
-            onClick={() => handleModeChange("voice")}
-          >
-            语音
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={inputMode === "text"}
-            className={
-              inputMode === "text"
-                ? "input-mode-switch__item input-mode-switch__item--active"
-                : "input-mode-switch__item"
-            }
-            onClick={() => handleModeChange("text")}
-          >
-            文字
-          </button>
+        <div className="home-header-controls">
+          <div className="purpose-switch" role="radiogroup" aria-label="语音用途">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!isQuery}
+              disabled={purposeLocked}
+              className={
+                !isQuery
+                  ? "purpose-switch__item purpose-switch__item--record purpose-switch__item--active"
+                  : "purpose-switch__item purpose-switch__item--record"
+              }
+              onClick={() => handlePurposeChange("record")}
+            >
+              记录
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={isQuery}
+              disabled={purposeLocked}
+              className={
+                isQuery
+                  ? "purpose-switch__item purpose-switch__item--query purpose-switch__item--active"
+                  : "purpose-switch__item purpose-switch__item--query"
+              }
+              onClick={() => handlePurposeChange("query")}
+            >
+              查询
+            </button>
+          </div>
+          <div className="input-mode-switch" role="tablist" aria-label="输入方式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inputMode === "voice"}
+              className={
+                inputMode === "voice"
+                  ? "input-mode-switch__item input-mode-switch__item--active"
+                  : "input-mode-switch__item"
+              }
+              onClick={() => handleModeChange("voice")}
+            >
+              语音
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inputMode === "text"}
+              className={
+                inputMode === "text"
+                  ? "input-mode-switch__item input-mode-switch__item--active"
+                  : "input-mode-switch__item"
+              }
+              onClick={() => handleModeChange("text")}
+            >
+              文字
+            </button>
+          </div>
         </div>
       </header>
 
@@ -582,7 +808,9 @@ export function HomePage({
 
       {classes.length === 0 && !classLoadError && (
         <div className="page-alert" role="status">
-          尚未创建班级。可先录音，确认写入前请先建立班级和学生。
+          {isQuery
+            ? "尚未创建班级。查询前请先建立班级和学生。"
+            : "尚未创建班级。可先录音，确认写入前请先建立班级和学生。"}
         </div>
       )}
 
@@ -619,14 +847,18 @@ export function HomePage({
                 <p>
                   {voiceBlocked
                     ? "模拟识别已停用。开启试用反馈模式后可继续用 mock。"
-                    : "点击开始说话，再次点击结束；也可以按住说话、松开结束。"}
+                    : isQuery
+                      ? "先选查询，再点击或按住说话。转写后只查询、不写入。"
+                      : "点击开始说话，再次点击结束；也可以按住说话、松开结束。"}
                 </p>
               )}
               {state === "transcribing_done" && (
                 <p className="voice-status__uploading">
-                  {pending?.preparing
-                    ? "正在准备确认..."
-                    : displayTranscript}
+                  {pendingQuery?.loading
+                    ? "正在查询近况..."
+                    : pending?.preparing
+                      ? "正在准备确认..."
+                      : displayTranscript}
                 </p>
               )}
               {state === "pending_retry" && (
@@ -642,9 +874,11 @@ export function HomePage({
 
             <VoiceButton
               state={state}
+              purpose={capturePurpose}
               disabled={voiceBlocked}
               onPressStart={() => {
                 if (voiceBlocked) return;
+                sessionPurposeRef.current = capturePurpose;
                 void stream.start();
               }}
               onPressEnd={stream.stop}
@@ -652,14 +886,23 @@ export function HomePage({
             />
           </div>
         ) : (
-          <TextInputPanel onSubmit={(text) => addBubble(text, "text")} />
+          <TextInputPanel
+            purpose={capturePurpose}
+            onSubmit={(text) => {
+              if (homeCaptureAction(capturePurpose) === "query") {
+                beginHomeQuery(text, "text", null);
+                return;
+              }
+              addBubble(text, "text");
+            }}
+          />
         )}
       </section>
 
       <UploadQueue
         refreshKey={uploadQueueVersion}
         onUploaded={(text, voiceSessionId, simulated) => {
-          handleVoiceCompleted(text, voiceSessionId, simulated);
+          handleVoiceCompleted(text, voiceSessionId, simulated, "record");
           setUploadQueueVersion((version) => version + 1);
         }}
       />
@@ -698,6 +941,91 @@ export function HomePage({
           </div>
         )}
       </section>
+
+      {pendingQuery && (
+        <section className="home-query-panel" aria-labelledby="home-query-title">
+          <header>
+            <div>
+              <p className="page-eyebrow">只读查询</p>
+              <h2 id="home-query-title">近况查询</h2>
+            </div>
+            <button
+              className="text-button"
+              type="button"
+              onClick={() => {
+                queryGenRef.current += 1;
+                setPendingQuery(null);
+              }}
+            >
+              关闭
+            </button>
+          </header>
+          <p className="home-query-panel__transcript">{pendingQuery.transcript}</p>
+          <p className="home-query-panel__hint">查询近 30 天已确认记录，不会写入学生档案。</p>
+          {pendingQuery.matches.length !== 1 && (
+            <label className="home-query-panel__student">
+              <span>学生</span>
+              <select
+                value={pendingQuery.studentId}
+                disabled={pendingQuery.loading || !selectedClassId}
+                onChange={(event) => {
+                  const studentId = event.target.value;
+                  if (!studentId) return;
+                  const gen = ++queryGenRef.current;
+                  void runHomeQuery(studentId, gen);
+                }}
+              >
+                <option value="">请选择学生</option>
+                {queryPickerStudents.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {pendingQuery.matches.length === 1 && (
+            <p>学生：{pendingQuery.matches[0]?.name}</p>
+          )}
+          {pendingQuery.loading && (
+            <p className="query-muted" role="status">
+              正在查询近况...
+            </p>
+          )}
+          {pendingQuery.error && (
+            <div className="form-error" role="alert">
+              {pendingQuery.error}
+            </div>
+          )}
+          {pendingQuery.citationLoading && (
+            <div className="query-muted" role="status">
+              正在加载引用记录...
+            </div>
+          )}
+          {pendingQuery.citationNotice && (
+            <div className="form-error" role="alert">
+              {pendingQuery.citationNotice}
+            </div>
+          )}
+          {pendingQuery.citationRecord && (
+            <div className="query-citation-detail">
+              <strong>{pendingQuery.citationRecord.title}</strong>
+              <p>{pendingQuery.citationRecord.summary}</p>
+              <small>
+                recordId：{pendingQuery.citationRecord.id} · {pendingQuery.citationRecord.type}
+              </small>
+            </div>
+          )}
+          {pendingQuery.result && (
+            <SituationResultView
+              result={pendingQuery.result}
+              onOpen={(recordId) => {
+                void openHomeQueryCitation(recordId);
+              }}
+            />
+          )}
+        </section>
+      )}
 
       {pending && (
         <ConfirmationCard
