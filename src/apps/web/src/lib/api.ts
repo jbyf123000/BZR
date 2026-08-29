@@ -20,6 +20,7 @@ import type {
   ChatConversation,
   ChatConversationDetail,
   ChatMessage,
+  ChatModelList,
 } from "@bzr/shared";
 import type { ServiceHealth } from "./preferences";
 
@@ -314,9 +315,11 @@ export const api = {
       method: "DELETE",
     }),
 
+  getChatModels: () => request<ChatModelList>("/chat/models"),
+
   sendChatMessage: (
     id: string,
-    input: { content: string; clientRequestId: string },
+    input: { content: string; clientRequestId: string; model?: string },
     options?: { signal?: AbortSignal },
   ) =>
     request<{ userMessage: ChatMessage; assistantMessage: ChatMessage }>(
@@ -331,7 +334,7 @@ export const api = {
   retryChatMessage: (
     id: string,
     messageId: string,
-    input: { clientRequestId: string },
+    input: { clientRequestId: string; model?: string },
     options?: { signal?: AbortSignal },
   ) =>
     request<{ userMessage: ChatMessage; assistantMessage: ChatMessage }>(
