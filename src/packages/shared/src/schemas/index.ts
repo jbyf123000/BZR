@@ -682,9 +682,10 @@ const REMINDER_CREATE_REQUEST_KEYS = new Set(["studentId", "recordId", "dueAt", 
 const REMINDER_UPDATE_REQUEST_KEYS = new Set(["status", "dueAt", "content"]);
 const REMINDER_LIST_QUERY_KEYS = new Set(["studentId", "status"]);
 const CHAT_CREATE_CONVERSATION_REQUEST_KEYS = new Set<string>([]);
-const CHAT_SEND_MESSAGE_REQUEST_KEYS = new Set(["content", "clientRequestId"]);
-const CHAT_RETRY_MESSAGE_REQUEST_KEYS = new Set(["clientRequestId"]);
+const CHAT_SEND_MESSAGE_REQUEST_KEYS = new Set(["content", "clientRequestId", "model"]);
+const CHAT_RETRY_MESSAGE_REQUEST_KEYS = new Set(["clientRequestId", "model"]);
 const CHAT_CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
+const CHAT_MODEL_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
 
 function parseOptionalPhase5Range(value: unknown): RecordTimeRange | undefined {
@@ -795,6 +796,15 @@ function parseChatMessageContent(value: unknown, label: string): string {
   return trimmed;
 }
 
+function parseOptionalChatModel(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = parseRequiredString(value, "model").trim();
+  if (!CHAT_MODEL_ID_PATTERN.test(trimmed)) {
+    throw new SchemaValidationError("model 无效。");
+  }
+  return trimmed;
+}
+
 export function parseChatCreateConversationRequest(value: unknown): Record<string, never> {
   if (!isPlainObject(value)) throw new SchemaValidationError("对话创建请求必须是对象。");
   assertNoUnknownKeys(value, CHAT_CREATE_CONVERSATION_REQUEST_KEYS, "对话创建请求");
@@ -804,18 +814,25 @@ export function parseChatCreateConversationRequest(value: unknown): Record<strin
 export function parseChatSendMessageRequest(value: unknown): ChatSendMessageRequest {
   if (!isPlainObject(value)) throw new SchemaValidationError("对话发送请求必须是对象。");
   assertNoUnknownKeys(value, CHAT_SEND_MESSAGE_REQUEST_KEYS, "对话发送请求");
-  return {
+  const result: ChatSendMessageRequest = {
     content: parseChatMessageContent(value.content, "content"),
     clientRequestId: parseChatClientRequestId(value.clientRequestId, "clientRequestId"),
   };
+  const model = parseOptionalChatModel(value.model);
+  if (model !== undefined) result.model = model;
+  return result;
 }
+
 
 export function parseChatRetryMessageRequest(value: unknown): ChatRetryMessageRequest {
   if (!isPlainObject(value)) throw new SchemaValidationError("对话重试请求必须是对象。");
   assertNoUnknownKeys(value, CHAT_RETRY_MESSAGE_REQUEST_KEYS, "对话重试请求");
-  return {
+  const result: ChatRetryMessageRequest = {
     clientRequestId: parseChatClientRequestId(value.clientRequestId, "clientRequestId"),
   };
+  const model = parseOptionalChatModel(value.model);
+  if (model !== undefined) result.model = model;
+  return result;
 }
 
 export const EXPORT_SCHEMA_VERSION = 1;
