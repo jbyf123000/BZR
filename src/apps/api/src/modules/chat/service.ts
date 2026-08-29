@@ -4,8 +4,12 @@ import type {
   ChatConversationDetail,
   ChatMessage,
   ChatMessageStatus,
+  ChatModelOption,
 } from "@bzr/shared";
-import { createTextModelAdapter } from "../../adapters/text-model/index.js";
+import {
+  createTextModelAdapter,
+  textModelMode,
+} from "../../adapters/text-model/index.js";
 import { getDb } from "../../db/index.js";
 
 const SYSTEM_PROMPT =
@@ -13,6 +17,7 @@ const SYSTEM_PROMPT =
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_CONTEXT_CHARS = 12_000;
 const DEFAULT_TITLE = "新对话";
+const MODELS_CACHE_TTL_MS = 60_000;
 
 type ChatRole = "system" | "user" | "assistant";
 
@@ -21,8 +26,10 @@ interface ChatAdapter {
     messages: Array<{ role: ChatRole; content: string }>;
     temperature?: number;
     maxTokens?: number;
+    model?: string;
     signal?: AbortSignal;
   }) => Promise<string>;
+  listModels(): Promise<Array<{ id: string }>>;
 }
 
 interface ConversationRow {
@@ -55,14 +62,15 @@ export interface ChatService {
   createConversation(): ChatConversation;
   getConversation(conversationId: string): ChatConversationDetail;
   deleteConversation(conversationId: string): { deleted: true };
+  listModels(): Promise<ChatModelOption[]>;
   sendMessage(
     conversationId: string,
-    input: { content: string; clientRequestId: string },
+    input: { content: string; clientRequestId: string; model?: string },
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage }>;
   retryMessage(
     conversationId: string,
     messageId: string,
-    input: { clientRequestId: string },
+    input: { clientRequestId: string; model?: string },
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage }>;
   stopGeneration(
     conversationId: string,
@@ -209,6 +217,31 @@ function buildModelMessages(
   return [{ role: "system", content: SYSTEM_PROMPT }, ...selected];
 }
 
+function resolveDefaultModelId(): string {
+  if (textModelMode() !== "doubao") return "mock";
+  const name = (process.env.TEXT_MODEL_NAME ?? "").trim();
+  return name || "mock";
+}
+
+function normalizeModelList(
+  models: Array<{ id: string }>,
+  defaultModelId: string,
+): ChatModelOption[] {
+  const seen = new Set<string>();
+  const result: ChatModelOption[] = [];
+  for (const item of models) {
+    const id = typeof item?.id === "string" ? item.id.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    result.push({ id });
+  }
+  if (!seen.has(defaultModelId)) {
+    result.unshift({ id: defaultModelId });
+  }
+  return result;
+}
+
+
 export function createChatService(options?: {
   createAdapter?: () => ChatAdapter;
   timeoutMs?: number;
@@ -217,6 +250,10 @@ export function createChatService(options?: {
     options?.createAdapter ??
     (() => createTextModelAdapter() as ChatAdapter);
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const defaultModelId = resolveDefaultModelId();
+  let modelsCache:
+    | { expiresAt: number; models: ChatModelOption[] }
+    | undefined;
   const lastCreatedAtByConversation = new Map<string, number>();
 
   function nextCreatedAt(targetConversationId: string): string {
@@ -320,6 +357,7 @@ export function createChatService(options?: {
     userMessage: ChatMessage;
     assistantMessage: ChatMessage;
     clientRequestId: string;
+    model: string;
   }): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage }> {
     const controller = new AbortController();
     const active: ActiveGeneration = {
@@ -349,7 +387,11 @@ export function createChatService(options?: {
           reject(new Error("chat generation timeout"));
         }, timeoutMs);
         void adapter
-          .chat({ messages, signal: controller.signal })
+          .chat({
+            messages,
+            signal: controller.signal,
+            model: input.model,
+          })
           .then(resolve, reject);
       });
 
@@ -481,9 +523,48 @@ export function createChatService(options?: {
     return { deleted: true };
   }
 
+  async function listModels(): Promise<ChatModelOption[]> {
+    const now = Date.now();
+    if (modelsCache && modelsCache.expiresAt > now) {
+      return modelsCache.models.map((item) => ({ ...item }));
+    }
+
+    try {
+      const adapter = createAdapter();
+      const models = normalizeModelList(
+        await adapter.listModels(),
+        defaultModelId,
+      );
+      modelsCache = {
+        expiresAt: now + MODELS_CACHE_TTL_MS,
+        models,
+      };
+      return models.map((item) => ({ ...item }));
+    } catch {
+      const fallback = [{ id: defaultModelId }];
+      return fallback;
+    }
+  }
+
+  async function resolveRequestedModel(
+    model: string | undefined,
+  ): Promise<string> {
+    if (model === undefined) return defaultModelId;
+    const allowed = new Set((await listModels()).map((item) => item.id));
+    allowed.add(defaultModelId);
+    if (!allowed.has(model)) {
+      throw new ChatServiceError(
+        "VALIDATION_ERROR",
+        "模型不可用。",
+        400,
+      );
+    }
+    return model;
+  }
+
   async function sendMessage(
     targetConversationId: string,
-    input: { content: string; clientRequestId: string },
+    input: { content: string; clientRequestId: string; model?: string },
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage }> {
     const conversation = assertConversation(targetConversationId);
     if (findGeneratingAssistant(targetConversationId)) {
@@ -493,6 +574,8 @@ export function createChatService(options?: {
         409,
       );
     }
+
+    const model = await resolveRequestedModel(input.model);
 
     const userCreatedAt = nextCreatedAt(targetConversationId);
     const assistantCreatedAt = nextCreatedAt(targetConversationId);
@@ -558,13 +641,14 @@ export function createChatService(options?: {
       userMessage: rowToMessage(userMessageRow),
       assistantMessage: rowToMessage(assistantMessageRow),
       clientRequestId: input.clientRequestId,
+      model,
     });
   }
 
   async function retryMessage(
     targetConversationId: string,
     targetMessageId: string,
-    input: { clientRequestId: string },
+    input: { clientRequestId: string; model?: string },
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage }> {
     assertConversation(targetConversationId);
     if (findGeneratingAssistant(targetConversationId)) {
@@ -603,6 +687,8 @@ export function createChatService(options?: {
       );
     }
 
+    const model = await resolveRequestedModel(input.model);
+
     const now = new Date().toISOString();
     getDb()
       .prepare(
@@ -627,6 +713,7 @@ export function createChatService(options?: {
       userMessage: rowToMessage(previous),
       assistantMessage: rowToMessage(refreshed),
       clientRequestId: input.clientRequestId,
+      model,
     });
   }
 
@@ -682,6 +769,7 @@ export function createChatService(options?: {
     createConversation,
     getConversation,
     deleteConversation,
+    listModels,
     sendMessage,
     retryMessage,
     stopGeneration,

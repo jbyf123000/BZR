@@ -22,8 +22,10 @@ interface ChatRouteOptions {
       }>;
       temperature?: number;
       maxTokens?: number;
+      model?: string;
       signal?: AbortSignal;
     }) => Promise<string>;
+    listModels(): Promise<Array<{ id: string }>>;
   };
   timeoutMs?: number;
 }
@@ -62,6 +64,14 @@ export async function chatRoutes(
     { preHandler: requireAuth },
     async (_req, reply) => {
       return reply.send(ok(service.listConversations()));
+    },
+  );
+
+  app.get(
+    "/api/chat/models",
+    { preHandler: requireAuth },
+    async (_req, reply) => {
+      return reply.send(ok({ models: await service.listModels() }));
     },
   );
 

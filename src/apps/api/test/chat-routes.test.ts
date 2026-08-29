@@ -17,8 +17,10 @@ type ChatFactory = () => {
       role: "system" | "user" | "assistant";
       content: string;
     }>;
+    model?: string;
     signal?: AbortSignal;
   }) => Promise<string>;
+  listModels(): Promise<Array<{ id: string }>>;
 };
 
 let app: FastifyInstance | null = null;
@@ -111,6 +113,7 @@ describe("chat routes", () => {
         method: "POST",
         url: "/api/chat/conversations/chat_x/generations/req_3/stop",
       },
+      { method: "GET", url: "/api/chat/models" },
     ];
 
     for (const item of urls) {
@@ -217,6 +220,7 @@ describe("chat routes", () => {
         signal?.addEventListener("abort", () => undefined);
         return promise;
       },
+      listModels: async () => [{ id: "mock" }],
     }));
 
     const created = await inject("POST", "/api/chat/conversations", {});
@@ -300,4 +304,82 @@ describe("chat routes", () => {
     assert.equal(tooLong.statusCode, 400);
     assert.equal(tooLong.json().error.code, "VALIDATION_ERROR");
   });
+
+  test("未登录 GET /api/chat/models → 401", async () => {
+    const response = await inject("GET", "/api/chat/models", undefined, false);
+    assert.equal(response.statusCode, 401);
+    const payload = response.json();
+    assert.equal(payload.ok, false);
+    assert.equal(payload.error.code, "UNAUTHORIZED");
+    assert.equal(payload.error.message, "未登录或登录已过期。");
+  });
+
+  test("登录后 GET /api/chat/models Mock → 200 含 mock", async () => {
+    const response = await inject("GET", "/api/chat/models");
+    assert.equal(response.statusCode, 200);
+    const payload = response.json();
+    assert.equal(payload.ok, true);
+    assert.ok(Array.isArray(payload.data.models));
+    assert.ok(
+      payload.data.models.some((item: { id: string }) => item.id === "mock"),
+    );
+  });
+
+  test("旧发送 body 无 model 仍 201", async () => {
+    const created = await inject("POST", "/api/chat/conversations", {});
+    const conversationId = created.json().data.id as string;
+    const response = await inject(
+      "POST",
+      `/api/chat/conversations/${conversationId}/messages`,
+      { content: "无模型字段", clientRequestId: "req_no_model" },
+    );
+    assert.equal(response.statusCode, 201);
+    assert.equal(response.json().data.assistantMessage.status, "completed");
+  });
+
+  test("登录后 send 非法 model → 400 模型不可用", async () => {
+    const created = await inject("POST", "/api/chat/conversations", {});
+    const conversationId = created.json().data.id as string;
+    const response = await inject(
+      "POST",
+      `/api/chat/conversations/${conversationId}/messages`,
+      {
+        content: "非法模型",
+        clientRequestId: "req_bad_model",
+        model: "unknown-model",
+      },
+    );
+    assert.equal(response.statusCode, 400);
+    const payload = response.json();
+    assert.equal(payload.ok, false);
+    assert.equal(payload.error.code, "VALIDATION_ERROR");
+    assert.equal(payload.error.message, "模型不可用。");
+  });
+
+  test("注入 list gpt-test-a 后 send 带该 model → 201", async () => {
+    let seenModel: string | undefined;
+    await rebuildWithAdapter(() => ({
+      chat: async ({ model }) => {
+        seenModel = model;
+        return "路由指定模型回复";
+      },
+      listModels: async () => [{ id: "gpt-test-a" }],
+    }));
+
+    const created = await inject("POST", "/api/chat/conversations", {});
+    const conversationId = created.json().data.id as string;
+    const response = await inject(
+      "POST",
+      `/api/chat/conversations/${conversationId}/messages`,
+      {
+        content: "指定模型",
+        clientRequestId: "req_model_a",
+        model: "gpt-test-a",
+      },
+    );
+    assert.equal(response.statusCode, 201);
+    assert.equal(response.json().data.assistantMessage.status, "completed");
+    assert.equal(seenModel, "gpt-test-a");
+  });
+
 });
