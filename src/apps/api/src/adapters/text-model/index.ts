@@ -11,8 +11,10 @@ export interface TextModelAdapter {
     messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
     temperature?: number;
     maxTokens?: number;
+    model?: string;
     signal?: AbortSignal;
   }): Promise<string>;
+  listModels(): Promise<Array<{ id: string }>>;
 }
 export class MockTextModelAdapter implements TextModelAdapter {
   async complete(input: {
@@ -97,6 +99,7 @@ export class MockTextModelAdapter implements TextModelAdapter {
     messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
     temperature?: number;
     maxTokens?: number;
+    model?: string;
     signal?: AbortSignal;
   }): Promise<string> {
     if (input.signal?.aborted) {
@@ -114,6 +117,10 @@ export class MockTextModelAdapter implements TextModelAdapter {
       return "模拟回复：已收到。";
     }
     return `模拟回复：已收到“${lastUser.slice(0, 40)}”。`;
+  }
+
+  async listModels(): Promise<Array<{ id: string }>> {
+    return [{ id: "mock" }];
   }
 
   private buildCreateRecord(message: string): string {
@@ -242,6 +249,18 @@ export function resolveChatCompletionsUrl(endpoint: string): string {
   return `${trimmed}/chat/completions`;
 }
 
+export const DEFAULT_DOUBAO_MODELS_URL = "https://ark.cn-beijing.volces.com/api/v3/models";
+
+export function resolveModelsUrl(endpoint: string): string {
+  const trimmed = endpoint.trim().replace(/\/+$/, "");
+  if (!trimmed) return DEFAULT_DOUBAO_MODELS_URL;
+  if (trimmed.endsWith("/chat/completions")) {
+    return `${trimmed.slice(0, -"/chat/completions".length)}/models`;
+  }
+  if (trimmed.endsWith("/models")) return trimmed;
+  return `${trimmed}/models`;
+}
+
 export function stripModelFence(text: string): string {
   const trimmed = text.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
@@ -319,6 +338,7 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
     messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
     temperature?: number;
     maxTokens?: number;
+    model?: string;
     signal?: AbortSignal;
   }): Promise<string> {
     const fetchImpl = this.deps.fetchImpl ?? fetch;
@@ -328,7 +348,7 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
       temperature: number;
       max_tokens?: number;
     } = {
-      model: this.deps.model,
+      model: input.model ?? this.deps.model,
       messages: input.messages,
       temperature: input.temperature ?? 0.4,
     };
@@ -358,6 +378,49 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
     const content = first.message.content.trim();
     if (!content) throw new Error("文本模型返回为空。");
     return content;
+  }
+
+  async listModels(): Promise<Array<{ id: string }>> {
+    const fetchImpl = this.deps.fetchImpl ?? fetch;
+    let response: Response;
+    try {
+      response = await fetchImpl(resolveModelsUrl(this.deps.endpoint), {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${this.deps.apiKey}`,
+          Accept: "application/json",
+        },
+      });
+    } catch {
+      throw new Error("文本模型请求失败。");
+    }
+    if (!response.ok) {
+      throw new Error("文本模型请求失败。");
+    }
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error("文本模型请求失败。");
+    }
+    if (typeof payload !== "object" || payload === null || !("data" in payload) || !Array.isArray(payload.data)) {
+      throw new Error("文本模型请求失败。");
+    }
+    const models: Array<{ id: string }> = [];
+    const seen = new Set<string>();
+    for (const item of payload.data) {
+      if (typeof item !== "object" || item === null || !("id" in item) || typeof item.id !== "string") {
+        continue;
+      }
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      models.push({ id: item.id });
+    }
+    const defaultModel = this.deps.model.trim();
+    if (defaultModel && !seen.has(defaultModel)) {
+      models.unshift({ id: defaultModel });
+    }
+    return models;
   }
 }
 
