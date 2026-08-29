@@ -109,6 +109,32 @@ describe("Doubao text model adapter", () => {
     });
     await adapter.complete({ systemPrompt: "s", userMessage: "u" });
     assert.deepEqual(body?.response_format, { type: "json_object" });
+    const messages = body?.messages as Array<{ role: string; content: unknown }>;
+    assert.equal(typeof messages[1]?.content, "string");
+  });
+
+  test("complete 有图时 user content 为 image_url 且仍 json_object", async () => {
+    let body: Record<string, unknown> | undefined;
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: "https://ark.cn-beijing.volces.com/api/v3",
+      model: "ep_test",
+      fetchImpl: async (_url, init) => {
+        body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "{\"students\":[]}" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    await adapter.complete({
+      systemPrompt: "s",
+      userMessage: "从图里抽名单",
+      images: [{ contentType: "image/png", dataBase64: "AAAA" }],
+    });
+    assert.deepEqual(body?.response_format, { type: "json_object" });
+    const messages = body?.messages as Array<{ content: unknown }>;
+    assert.equal(Array.isArray(messages[1]?.content), true);
   });
 
   test("chat 请求 body 不含 response_format 且 messages 原样发送", async () => {

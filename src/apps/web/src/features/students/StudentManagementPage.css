@@ -34,6 +34,18 @@
   gap: 10px;
 }
 
+.batch-import textarea {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+}
+
+.batch-import .student-table input[type="text"],
+.batch-import .student-table input:not([type="checkbox"]) {
+  width: 100%;
+}
+
+
 .student-toolbar {
   display: grid;
   grid-template-columns: minmax(180px, 0.7fr) minmax(220px, 1.3fr) auto;

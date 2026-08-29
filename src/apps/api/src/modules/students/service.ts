@@ -83,6 +83,32 @@ export function createStudent(input: {
   );
 }
 
+export function createStudentsBatch(
+  classId: string,
+  items: Array<{
+    name: string;
+    gender?: string;
+    studentNo?: string;
+    aliases?: string[];
+  }>,
+): Student[] {
+  const exists = getDb()
+    .prepare("SELECT id FROM classes WHERE id = ?")
+    .get(classId) as { id: string } | undefined;
+  if (!exists) return [];
+  return transaction(() =>
+    items.map((item) =>
+      createStudent({
+        classId,
+        name: item.name,
+        gender: item.gender,
+        studentNo: item.studentNo,
+        aliases: item.aliases,
+      }),
+    ),
+  );
+}
+
 export function updateStudent(
   id: string,
   input: Partial<{

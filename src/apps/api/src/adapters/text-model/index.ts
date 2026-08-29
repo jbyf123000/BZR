@@ -12,6 +12,7 @@ export interface TextModelAdapter {
     maxTokens?: number;
     task?: string;
     signal?: AbortSignal;
+    images?: Array<{ contentType: string; dataBase64: string }>;
   }): Promise<string>;
   chat(input: {
     messages: Array<{ role: "system" | "user" | "assistant"; content: ChatModelContent }>;
@@ -30,6 +31,7 @@ export class MockTextModelAdapter implements TextModelAdapter {
     maxTokens?: number;
     task?: string;
     signal?: AbortSignal;
+    images?: Array<{ contentType: string; dataBase64: string }>;
   }): Promise<string> {
     if (input.signal?.aborted) {
       throw input.signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
@@ -313,8 +315,21 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
     maxTokens?: number;
     task?: string;
     signal?: AbortSignal;
+    images?: Array<{ contentType: string; dataBase64: string }>;
   }): Promise<string> {
     const fetchImpl = this.deps.fetchImpl ?? fetch;
+    const userContent: ChatModelContent =
+      input.images && input.images.length > 0
+        ? [
+            { type: "text", text: input.userMessage },
+            ...input.images.map((image) => ({
+              type: "image_url" as const,
+              image_url: {
+                url: `data:${image.contentType};base64,${image.dataBase64}`,
+              },
+            })),
+          ]
+        : input.userMessage;
     const response = await fetchImpl(resolveChatCompletionsUrl(this.deps.endpoint), {
       method: "POST",
       headers: {
@@ -325,7 +340,7 @@ export class DoubaoTextModelAdapter implements TextModelAdapter {
         model: this.deps.model,
         messages: [
           { role: "system", content: input.systemPrompt },
-          { role: "user", content: input.userMessage },
+          { role: "user", content: userContent },
         ],
         temperature: input.temperature ?? 0.2,
         response_format: { type: "json_object" },

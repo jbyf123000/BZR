@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import type { Class, Student } from "@bzr/shared";
+import type { Class, Student, StudentImportDraft } from "@bzr/shared";
 import { api } from "../../lib/api";
 import { StudentForm, type StudentDraft } from "./StudentForm";
 import "./StudentManagementPage.css";
@@ -17,8 +17,8 @@ export function StudentManagementPage({
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [error, setError] = useState("");
   const [classFormOpen, setClassFormOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [formStudent, setFormStudent] = useState<Student | null | undefined>(undefined);
-
   useEffect(() => {
     let active = true;
     api.getClasses()
@@ -142,6 +142,17 @@ export function StudentManagementPage({
         />
       )}
 
+      {batchOpen && selectedClass && (
+        <BatchImportForm
+          classId={selectedClass.id}
+          onCancel={() => setBatchOpen(false)}
+          onImported={(created) => {
+            setStudents((current) => [...current, ...created].sort(compareStudents));
+            setBatchOpen(false);
+          }}
+        />
+      )}
+
       {!loadingClasses && classes.length > 0 && (
         <>
           <section className="student-toolbar" aria-label="学生筛选">
@@ -164,6 +175,14 @@ export function StudentManagementPage({
             </label>
             <button className="primary-button" type="button" onClick={() => setFormStudent(null)}>
               添加学生
+            </button>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => setBatchOpen(true)}
+              disabled={!selectedClassId}
+            >
+              批量添加
             </button>
           </section>
 
@@ -291,6 +310,171 @@ function ClassForm({
           <button className="primary-button" type="submit" disabled={!name.trim() || saving}>{saving ? "创建中..." : "创建班级"}</button>
         </div>
       </form>
+      {error && <div className="form-error">{error}</div>}
+    </section>
+  );
+}
+
+function BatchImportForm({
+  classId,
+  onCancel,
+  onImported,
+}: {
+  classId: string;
+  onCancel: () => void;
+  onImported: (created: Student[]) => void;
+}) {
+  const [text, setText] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [drafts, setDrafts] = useState<StudentImportDraft[] | null>(null);
+  const [selected, setSelected] = useState<boolean[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const handlePreview = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    if (!text.trim() && !file) {
+      setError("请粘贴名单或添加图片。");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.previewStudentImport({
+        classId,
+        text: text.trim() || undefined,
+        file: file ?? undefined,
+      });
+      setDrafts(result.drafts);
+      setSelected(result.drafts.map((item) => !item.existing));
+    } catch (requestError) {
+      setError(getErrorMessage(requestError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCommit = async () => {
+    if (!drafts || busy) return;
+    const students = drafts
+      .filter((item, index) => selected[index] && item.name.trim())
+      .map((item) => ({
+        name: item.name.trim(),
+        gender: item.gender ?? undefined,
+        studentNo: item.studentNo ?? undefined,
+        aliases: item.aliases.length > 0 ? item.aliases : undefined,
+      }));
+    if (students.length === 0) {
+      setError("请至少勾选一名学生。");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.createStudentsBatch({ classId, students });
+      onImported(result.students);
+    } catch (requestError) {
+      setError(getErrorMessage(requestError));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="class-setup batch-import" aria-labelledby="batch-import-title">
+      <div>
+        <p className="page-eyebrow">批量添加</p>
+        <h2 id="batch-import-title">从名单导入学生</h2>
+        <p>粘贴文字或拍摄花名册，确认后再写入当前班级。</p>
+      </div>
+      {drafts === null ? (
+        <form onSubmit={(event) => void handlePreview(event)}>
+          <label className="field">
+            <span>粘贴名单</span>
+            <textarea
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              rows={6}
+              placeholder="每行一个姓名，或从表格复制"
+            />
+          </label>
+          <label className="field">
+            <span>花名册照片</span>
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+            />
+          </label>
+          <div className="class-setup__actions">
+            <button className="text-button" type="button" onClick={onCancel}>
+              取消
+            </button>
+            <button
+              className="primary-button"
+              type="submit"
+              disabled={busy || (!text.trim() && !file)}
+            >
+              {busy ? "识别中..." : "识别名单"}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div>
+          <div className="student-table-wrap">
+            <table className="student-table">
+              <thead>
+                <tr>
+                  <th>导入</th>
+                  <th>姓名</th>
+                  <th>说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                {drafts.map((item, index) => (
+                  <tr key={`${item.name}-${index}`}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selected[index])}
+                        onChange={(event) => {
+                          setSelected((current) => {
+                            const next = [...current];
+                            next[index] = event.target.checked;
+                            return next;
+                          });
+                        }}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        value={item.name}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setDrafts((current) =>
+                            (current ?? []).map((draft, draftIndex) =>
+                              draftIndex === index ? { ...draft, name: value } : draft,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td>{item.existing ? "本班已有同名" : ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="class-setup__actions">
+            <button className="text-button" type="button" onClick={() => setDrafts(null)}>
+              返回
+            </button>
+            <button className="primary-button" type="button" onClick={() => void handleCommit()} disabled={busy}>
+              {busy ? "写入中..." : "确认导入"}
+            </button>
+          </div>
+        </div>
+      )}
       {error && <div className="form-error">{error}</div>}
     </section>
   );
