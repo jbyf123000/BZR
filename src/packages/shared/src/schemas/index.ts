@@ -682,10 +682,11 @@ const REMINDER_CREATE_REQUEST_KEYS = new Set(["studentId", "recordId", "dueAt", 
 const REMINDER_UPDATE_REQUEST_KEYS = new Set(["status", "dueAt", "content"]);
 const REMINDER_LIST_QUERY_KEYS = new Set(["studentId", "status"]);
 const CHAT_CREATE_CONVERSATION_REQUEST_KEYS = new Set<string>([]);
-const CHAT_SEND_MESSAGE_REQUEST_KEYS = new Set(["content", "clientRequestId", "model"]);
+const CHAT_SEND_MESSAGE_REQUEST_KEYS = new Set(["content", "clientRequestId", "model", "attachmentIds"]);
 const CHAT_RETRY_MESSAGE_REQUEST_KEYS = new Set(["clientRequestId", "model"]);
 const CHAT_CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
 const CHAT_MODEL_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const CHAT_ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 
 function parseOptionalPhase5Range(value: unknown): RecordTimeRange | undefined {
@@ -788,9 +789,12 @@ function parseChatClientRequestId(value: unknown, label: string): string {
   return parsed;
 }
 
-function parseChatMessageContent(value: unknown, label: string): string {
+function parseChatMessageContent(value: unknown, label: string, allowEmpty: boolean): string {
   const trimmed = parseRequiredString(value, label).trim();
-  if (!trimmed || trimmed.length > 4000) {
+  if (trimmed.length > 4000) {
+    throw new SchemaValidationError(`${label} 必须是 1 到 4000 个字符。`);
+  }
+  if (!trimmed && !allowEmpty) {
     throw new SchemaValidationError(`${label} 必须是 1 到 4000 个字符。`);
   }
   return trimmed;
@@ -805,6 +809,23 @@ function parseOptionalChatModel(value: unknown): string | undefined {
   return trimmed;
 }
 
+function parseOptionalAttachmentIds(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length < 1 || value.length > 4) {
+    throw new SchemaValidationError("attachmentIds 必须包含 1 到 4 个附件。");
+  }
+  const ids = value.map((item) => {
+    if (typeof item !== "string" || !CHAT_ATTACHMENT_ID_PATTERN.test(item)) {
+      throw new SchemaValidationError("attachmentIds 无效。");
+    }
+    return item;
+  });
+  if (new Set(ids).size !== ids.length) {
+    throw new SchemaValidationError("attachmentIds 不能重复。");
+  }
+  return ids;
+}
+
 export function parseChatCreateConversationRequest(value: unknown): Record<string, never> {
   if (!isPlainObject(value)) throw new SchemaValidationError("对话创建请求必须是对象。");
   assertNoUnknownKeys(value, CHAT_CREATE_CONVERSATION_REQUEST_KEYS, "对话创建请求");
@@ -814,12 +835,14 @@ export function parseChatCreateConversationRequest(value: unknown): Record<strin
 export function parseChatSendMessageRequest(value: unknown): ChatSendMessageRequest {
   if (!isPlainObject(value)) throw new SchemaValidationError("对话发送请求必须是对象。");
   assertNoUnknownKeys(value, CHAT_SEND_MESSAGE_REQUEST_KEYS, "对话发送请求");
+  const attachmentIds = parseOptionalAttachmentIds(value.attachmentIds);
   const result: ChatSendMessageRequest = {
-    content: parseChatMessageContent(value.content, "content"),
+    content: parseChatMessageContent(value.content, "content", attachmentIds !== undefined),
     clientRequestId: parseChatClientRequestId(value.clientRequestId, "clientRequestId"),
   };
   const model = parseOptionalChatModel(value.model);
   if (model !== undefined) result.model = model;
+  if (attachmentIds !== undefined) result.attachmentIds = attachmentIds;
   return result;
 }
 

@@ -115,4 +115,14 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation_created_at
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_messages_client_request_id
   ON chat_messages(client_request_id)
   WHERE client_request_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS chat_attachments (
+  id TEXT PRIMARY KEY,
+  message_id TEXT,
+  object_key TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (message_id) REFERENCES chat_messages(id) ON DELETE SET NULL
+);
 `;

@@ -468,4 +468,42 @@ describe("Doubao text model adapter", () => {
     assert.deepEqual(body?.response_format, { type: "json_object" });
     assert.equal(body?.model, "ep_constructor");
   });
+
+  test("chat 有图时 content 为 image_url 数组，无图仍为 string", async () => {
+    let withImage: Record<string, unknown> | undefined;
+    let withoutImage: Record<string, unknown> | undefined;
+    const adapter = new DoubaoTextModelAdapter({
+      apiKey: "sk-test-should-not-leak",
+      endpoint: DEFAULT_DOUBAO_CHAT_URL,
+      model: "ep_constructor",
+      fetchImpl: async (_url, init) => {
+        const parsed = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (withImage === undefined) withImage = parsed;
+        else withoutImage = parsed;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    await adapter.chat({
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "看图" },
+            { type: "image_url", image_url: { url: "https://cdn.test.example/x.png" } },
+          ],
+        },
+      ],
+    });
+    await adapter.chat({
+      messages: [{ role: "user", content: "纯文字" }],
+    });
+    const imageMessages = withImage?.messages as Array<{ content: unknown }>;
+    assert.equal(Array.isArray(imageMessages[0]?.content), true);
+    assert.equal("response_format" in (withImage ?? {}), false);
+    const textMessages = withoutImage?.messages as Array<{ content: unknown }>;
+    assert.equal(textMessages[0]?.content, "纯文字");
+  });
 });

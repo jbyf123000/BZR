@@ -20,6 +20,19 @@ function metadata(): {
 
 export function exportAll(): FullDataExport {
   const db = getDb();
+  const attachmentRows = db
+    .prepare(
+      `SELECT id, message_id, object_key, content_type, byte_size
+       FROM chat_attachments
+       ORDER BY created_at ASC, id ASC`,
+    )
+    .all() as Array<{
+    id: string;
+    message_id: string | null;
+    object_key: string;
+    content_type: string;
+    byte_size: number;
+  }>;
   return {
     ...metadata(),
     classes: db.prepare("SELECT * FROM classes").all(),
@@ -30,6 +43,14 @@ export function exportAll(): FullDataExport {
     voiceSessions: db.prepare("SELECT * FROM voice_sessions").all(),
     chatConversations: db.prepare("SELECT * FROM chat_conversations").all(),
     chatMessages: db.prepare("SELECT * FROM chat_messages").all(),
+    chatAttachments: attachmentRows.map((row) => ({
+      id: row.id,
+      key: row.object_key,
+      contentType: row.content_type,
+      size: row.byte_size,
+      messageId: row.message_id,
+    })),
+    backupNote: "数据库备份不含对象存储里的图。",
   };
 }
 

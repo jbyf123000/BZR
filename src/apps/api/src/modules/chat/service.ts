@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  ChatAttachmentView,
   ChatConversation,
   ChatConversationDetail,
   ChatMessage,
@@ -9,8 +10,16 @@ import type {
 import {
   createTextModelAdapter,
   textModelMode,
+  type ChatModelContent,
 } from "../../adapters/text-model/index.js";
-import { getDb } from "../../db/index.js";
+import {
+  ALLOWED_IMAGE_TYPES,
+  MAX_IMAGE_BYTES,
+  createS3ObjectStore,
+  isAllowedImageType,
+  type ChatObjectStore,
+} from "../../adapters/s3/index.js";
+import { getDb, transaction } from "../../db/index.js";
 
 const SYSTEM_PROMPT =
   "你是班主任的通用文本助手。回答应清晰、实用；不声称读取学生档案，不生成学生事实记录，不执行外部操作。";
@@ -18,12 +27,13 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_CONTEXT_CHARS = 12_000;
 const DEFAULT_TITLE = "新对话";
 const MODELS_CACHE_TTL_MS = 60_000;
+const IMAGE_PLACEHOLDER = "（图片）";
 
 type ChatRole = "system" | "user" | "assistant";
 
 interface ChatAdapter {
   chat: (input: {
-    messages: Array<{ role: ChatRole; content: string }>;
+    messages: Array<{ role: ChatRole; content: ChatModelContent }>;
     temperature?: number;
     maxTokens?: number;
     model?: string;
@@ -49,6 +59,15 @@ interface MessageRow {
   created_at: string;
 }
 
+interface AttachmentRow {
+  id: string;
+  message_id: string | null;
+  object_key: string;
+  content_type: string;
+  byte_size: number;
+  created_at: string;
+}
+
 interface ActiveGeneration {
   conversationId: string;
   assistantMessageId: string;
@@ -63,9 +82,22 @@ export interface ChatService {
   getConversation(conversationId: string): ChatConversationDetail;
   deleteConversation(conversationId: string): { deleted: true };
   listModels(): Promise<ChatModelOption[]>;
+  uploadAttachment(input: {
+    body: Buffer;
+    contentType: string;
+    filename?: string;
+  }): Promise<{ id: string; url: string; contentType: string }>;
+  getAttachment(
+    attachmentId: string,
+  ): Promise<{ body: Buffer; contentType: string }>;
   sendMessage(
     conversationId: string,
-    input: { content: string; clientRequestId: string; model?: string },
+    input: {
+      content: string;
+      clientRequestId: string;
+      model?: string;
+      attachmentIds?: string[];
+    },
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage }>;
   retryMessage(
     conversationId: string,
@@ -97,6 +129,10 @@ function createMessageId(): string {
   return `msg_${randomUUID().slice(0, 12)}`;
 }
 
+function createAttachmentId(): string {
+  return `att_${randomUUID().slice(0, 12)}`;
+}
+
 function rowToConversation(row: ConversationRow): ChatConversation {
   return {
     id: row.id,
@@ -106,7 +142,10 @@ function rowToConversation(row: ConversationRow): ChatConversation {
   };
 }
 
-function rowToMessage(row: MessageRow): ChatMessage {
+function rowToMessage(
+  row: MessageRow,
+  attachments: ChatAttachmentView[] = [],
+): ChatMessage {
   return {
     id: row.id,
     conversationId: row.conversation_id,
@@ -115,6 +154,7 @@ function rowToMessage(row: MessageRow): ChatMessage {
     status: row.status,
     clientRequestId: row.client_request_id,
     createdAt: row.created_at,
+    attachments,
   };
 }
 
@@ -192,7 +232,7 @@ function findPreviousMessage(
 function buildModelMessages(
   history: MessageRow[],
   currentUserContent: string,
-): Array<{ role: ChatRole; content: string }> {
+): Array<{ role: ChatRole; content: ChatModelContent }> {
   const completed = history.filter(
     (row) =>
       row.status === "completed" &&
@@ -200,7 +240,7 @@ function buildModelMessages(
       row.content.length > 0,
   );
 
-  const selected: Array<{ role: "user" | "assistant"; content: string }> = [
+  const selected: Array<{ role: "user" | "assistant"; content: ChatModelContent }> = [
     { role: "user", content: currentUserContent },
   ];
   let used = currentUserContent.length;
@@ -241,15 +281,16 @@ function normalizeModelList(
   return result;
 }
 
-
 export function createChatService(options?: {
   createAdapter?: () => ChatAdapter;
   timeoutMs?: number;
+  objectStore?: ChatObjectStore;
 }): ChatService {
   const createAdapter =
     options?.createAdapter ??
     (() => createTextModelAdapter() as ChatAdapter);
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const objectStore = options?.objectStore ?? createS3ObjectStore();
   const defaultModelId = resolveDefaultModelId();
   let modelsCache:
     | { expiresAt: number; models: ChatModelOption[] }
@@ -276,6 +317,46 @@ export function createChatService(options?: {
     const next = Math.max(Date.now(), lastKnown + 1);
     lastCreatedAtByConversation.set(targetConversationId, next);
     return new Date(next).toISOString();
+  }
+
+  function viewForAttachment(row: AttachmentRow): ChatAttachmentView {
+    return {
+      id: row.id,
+      url: objectStore.browserUrl(row.object_key, row.id),
+      contentType: row.content_type,
+    };
+  }
+
+  function loadAttachmentRowsByMessageIds(messageIds: string[]): AttachmentRow[] {
+    if (messageIds.length === 0) return [];
+    const placeholders = messageIds.map(() => "?").join(",");
+    return getDb()
+      .prepare(
+        `SELECT * FROM chat_attachments
+         WHERE message_id IN (${placeholders})
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all(...messageIds) as AttachmentRow[];
+  }
+
+  function attachmentsByMessageId(
+    messageIds: string[],
+  ): Map<string, ChatAttachmentView[]> {
+    const map = new Map<string, ChatAttachmentView[]>();
+    for (const row of loadAttachmentRowsByMessageIds(messageIds)) {
+      if (!row.message_id) continue;
+      const list = map.get(row.message_id) ?? [];
+      list.push(viewForAttachment(row));
+      map.set(row.message_id, list);
+    }
+    return map;
+  }
+
+  function messageFromRow(row: MessageRow): ChatMessage {
+    return rowToMessage(
+      row,
+      attachmentsByMessageId([row.id]).get(row.id) ?? [],
+    );
   }
 
   const activeByConversation = new Map<string, ActiveGeneration>();
@@ -376,9 +457,32 @@ export function createChatService(options?: {
         row.id !== input.assistantMessage.id &&
         row.id !== input.userMessage.id,
     );
-    const messages = buildModelMessages(history, input.userMessage.content!);
+    const messages = buildModelMessages(
+      history,
+      input.userMessage.content ?? "",
+    );
 
     try {
+      const userAttachmentRows = loadAttachmentRowsByMessageIds([
+        input.userMessage.id,
+      ]);
+      if (userAttachmentRows.length > 0) {
+        const last = messages[messages.length - 1];
+        if (last?.role === "user") {
+          const parts: Array<
+            | { type: "text"; text: string }
+            | { type: "image_url"; image_url: { url: string } }
+          > = [{ type: "text", text: input.userMessage.content ?? "" }];
+          for (const row of userAttachmentRows) {
+            parts.push({
+              type: "image_url",
+              image_url: { url: await objectStore.modelUrl(row.object_key) },
+            });
+          }
+          last.content = parts;
+        }
+      }
+
       const adapter = createAdapter();
       const content = await new Promise<string>((resolve, reject) => {
         timeoutHandle = setTimeout(() => {
@@ -423,8 +527,8 @@ export function createChatService(options?: {
 
       const userRow = loadMessageRow(input.userMessage.id);
       return {
-        userMessage: userRow ? rowToMessage(userRow) : input.userMessage,
-        assistantMessage: rowToMessage(
+        userMessage: userRow ? messageFromRow(userRow) : input.userMessage,
+        assistantMessage: messageFromRow(
           loadMessageRow(input.assistantMessage.id)!,
         ),
       };
@@ -500,9 +604,13 @@ export function createChatService(options?: {
     targetConversationId: string,
   ): ChatConversationDetail {
     const conversation = assertConversation(targetConversationId);
+    const rows = listMessageRows(targetConversationId);
+    const map = attachmentsByMessageId(rows.map((row) => row.id));
     return {
       conversation: rowToConversation(conversation),
-      messages: listMessageRows(targetConversationId).map(rowToMessage),
+      messages: rows.map((row) =>
+        rowToMessage(row, map.get(row.id) ?? []),
+      ),
     };
   }
 
@@ -562,9 +670,94 @@ export function createChatService(options?: {
     return model;
   }
 
+  async function uploadAttachment(input: {
+    body: Buffer;
+    contentType: string;
+  }): Promise<{ id: string; url: string; contentType: string }> {
+    if (!objectStore.configured) {
+      throw new ChatServiceError(
+        "VALIDATION_ERROR",
+        "图片存储未配置。",
+        400,
+      );
+    }
+    if (!isAllowedImageType(input.contentType)) {
+      throw new ChatServiceError(
+        "VALIDATION_ERROR",
+        "仅支持 JPEG、PNG 或 WebP 图片。",
+        400,
+      );
+    }
+    if (input.body.byteLength > MAX_IMAGE_BYTES) {
+      throw new ChatServiceError(
+        "VALIDATION_ERROR",
+        "图片不能超过 5MB。",
+        400,
+      );
+    }
+    const id = createAttachmentId();
+    const now = new Date();
+    const yyyy = String(now.getUTCFullYear());
+    const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
+    const ext = ALLOWED_IMAGE_TYPES[input.contentType];
+    const key = `chat/${yyyy}/${mm}/${id}.${ext}`;
+    await objectStore.putObject({
+      key,
+      body: input.body,
+      contentType: input.contentType,
+    });
+    getDb()
+      .prepare(
+        `INSERT INTO chat_attachments
+         (id, message_id, object_key, content_type, byte_size, created_at)
+         VALUES (?, NULL, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        key,
+        input.contentType,
+        input.body.byteLength,
+        now.toISOString(),
+      );
+    return {
+      id,
+      url: objectStore.browserUrl(key, id),
+      contentType: input.contentType,
+    };
+  }
+
+  async function getAttachment(
+    attachmentId: string,
+  ): Promise<{ body: Buffer; contentType: string }> {
+    const row = getDb()
+      .prepare("SELECT * FROM chat_attachments WHERE id = ?")
+      .get(attachmentId) as AttachmentRow | undefined;
+    if (!row) {
+      throw new ChatServiceError(
+        "CHAT_ATTACHMENT_NOT_FOUND",
+        "未找到该附件。",
+        404,
+      );
+    }
+    const object = await objectStore.getObject(row.object_key);
+    if (!object) {
+      throw new ChatServiceError(
+        "CHAT_ATTACHMENT_NOT_FOUND",
+        "未找到该附件。",
+        404,
+      );
+    }
+    return { body: object.body, contentType: row.content_type };
+  }
+
   async function sendMessage(
     targetConversationId: string,
-    input: { content: string; clientRequestId: string; model?: string },
+    input: {
+      content: string;
+      clientRequestId: string;
+      model?: string;
+      attachmentIds?: string[];
+    },
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage }> {
     const conversation = assertConversation(targetConversationId);
     if (findGeneratingAssistant(targetConversationId)) {
@@ -575,6 +768,24 @@ export function createChatService(options?: {
       );
     }
 
+    const attachmentIds = input.attachmentIds;
+    if (attachmentIds && attachmentIds.length > 4) {
+      throw new ChatServiceError(
+        "VALIDATION_ERROR",
+        "一次最多发送 4 张图片。",
+        400,
+      );
+    }
+    const trimmed = input.content.trim();
+    if (!trimmed && (!attachmentIds || attachmentIds.length === 0)) {
+      throw new ChatServiceError(
+        "VALIDATION_ERROR",
+        "请输入文字或添加图片。",
+        400,
+      );
+    }
+    const storedContent = trimmed || IMAGE_PLACEHOLDER;
+
     const model = await resolveRequestedModel(input.model);
 
     const userCreatedAt = nextCreatedAt(targetConversationId);
@@ -583,7 +794,7 @@ export function createChatService(options?: {
       id: createMessageId(),
       conversation_id: targetConversationId,
       role: "user",
-      content: input.content,
+      content: storedContent,
       status: "completed",
       client_request_id: null,
       created_at: userCreatedAt,
@@ -598,47 +809,75 @@ export function createChatService(options?: {
       created_at: assistantCreatedAt,
     };
 
-    const db = getDb();
-    db.prepare(
-      `INSERT INTO chat_messages
-       (id, conversation_id, role, content, status, client_request_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      userMessageRow.id,
-      userMessageRow.conversation_id,
-      userMessageRow.role,
-      userMessageRow.content,
-      userMessageRow.status,
-      userMessageRow.client_request_id,
-      userMessageRow.created_at,
-    );
-    db.prepare(
-      `INSERT INTO chat_messages
-       (id, conversation_id, role, content, status, client_request_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      assistantMessageRow.id,
-      assistantMessageRow.conversation_id,
-      assistantMessageRow.role,
-      assistantMessageRow.content,
-      assistantMessageRow.status,
-      assistantMessageRow.client_request_id,
-      assistantMessageRow.created_at,
-    );
+    transaction(() => {
+      const db = getDb();
+      db.prepare(
+        `INSERT INTO chat_messages
+         (id, conversation_id, role, content, status, client_request_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        userMessageRow.id,
+        userMessageRow.conversation_id,
+        userMessageRow.role,
+        userMessageRow.content,
+        userMessageRow.status,
+        userMessageRow.client_request_id,
+        userMessageRow.created_at,
+      );
+      db.prepare(
+        `INSERT INTO chat_messages
+         (id, conversation_id, role, content, status, client_request_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        assistantMessageRow.id,
+        assistantMessageRow.conversation_id,
+        assistantMessageRow.role,
+        assistantMessageRow.content,
+        assistantMessageRow.status,
+        assistantMessageRow.client_request_id,
+        assistantMessageRow.created_at,
+      );
 
-    let nextTitle = conversation.title;
-    if (conversation.title === DEFAULT_TITLE) {
-      nextTitle = titleFromContent(input.content);
-    }
-    db.prepare(
-      `UPDATE chat_conversations
-       SET title = ?, updated_at = ?
-       WHERE id = ?`,
-    ).run(nextTitle, assistantCreatedAt, targetConversationId);
+      if (attachmentIds && attachmentIds.length > 0) {
+        const placeholders = attachmentIds.map(() => "?").join(",");
+        const rows = db
+          .prepare(
+            `SELECT * FROM chat_attachments WHERE id IN (${placeholders})`,
+          )
+          .all(...attachmentIds) as AttachmentRow[];
+        if (rows.length !== attachmentIds.length) {
+          throw new ChatServiceError("VALIDATION_ERROR", "附件无效。", 400);
+        }
+        for (const row of rows) {
+          if (row.message_id !== null) {
+            throw new ChatServiceError("VALIDATION_ERROR", "附件无效。", 400);
+          }
+        }
+        const bind = db.prepare(
+          `UPDATE chat_attachments SET message_id = ? WHERE id = ? AND message_id IS NULL`,
+        );
+        for (const id of attachmentIds) {
+          const result = bind.run(userMessageRow.id, id);
+          if (result.changes !== 1) {
+            throw new ChatServiceError("VALIDATION_ERROR", "附件无效。", 400);
+          }
+        }
+      }
+
+      let nextTitle = conversation.title;
+      if (conversation.title === DEFAULT_TITLE) {
+        nextTitle = titleFromContent(storedContent);
+      }
+      db.prepare(
+        `UPDATE chat_conversations
+         SET title = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(nextTitle, assistantCreatedAt, targetConversationId);
+    });
 
     return generateReply({
       conversationId: targetConversationId,
-      userMessage: rowToMessage(userMessageRow),
+      userMessage: messageFromRow(userMessageRow),
       assistantMessage: rowToMessage(assistantMessageRow),
       clientRequestId: input.clientRequestId,
       model,
@@ -710,7 +949,7 @@ export function createChatService(options?: {
     const refreshed = loadMessageRow(assistant.id)!;
     return generateReply({
       conversationId: targetConversationId,
-      userMessage: rowToMessage(previous),
+      userMessage: messageFromRow(previous),
       assistantMessage: rowToMessage(refreshed),
       clientRequestId: input.clientRequestId,
       model,
@@ -770,6 +1009,8 @@ export function createChatService(options?: {
     getConversation,
     deleteConversation,
     listModels,
+    uploadAttachment,
+    getAttachment,
     sendMessage,
     retryMessage,
     stopGeneration,

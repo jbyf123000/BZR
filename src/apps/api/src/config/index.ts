@@ -55,6 +55,29 @@ const env = {
   TEXT_MODEL_API_KEY: process.env.TEXT_MODEL_API_KEY ?? "",
   TEXT_MODEL_ENDPOINT: process.env.TEXT_MODEL_ENDPOINT ?? "",
   TEXT_MODEL_NAME: process.env.TEXT_MODEL_NAME ?? "",
+
+  get S3_ENDPOINT(): string {
+    return (process.env.S3_ENDPOINT ?? "").trim();
+  },
+  get S3_REGION(): string {
+    return (process.env.S3_REGION ?? "").trim() || "us-east-1";
+  },
+  get S3_BUCKET(): string {
+    return (process.env.S3_BUCKET ?? "").trim();
+  },
+  get S3_ACCESS_KEY(): string {
+    return (process.env.S3_ACCESS_KEY ?? "").trim();
+  },
+  get S3_SECRET_KEY(): string {
+    return (process.env.S3_SECRET_KEY ?? "").trim();
+  },
+  get S3_PUBLIC_BASE_URL(): string {
+    return (process.env.S3_PUBLIC_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  },
+  get S3_FORCE_PATH_STYLE(): boolean {
+    const raw = (process.env.S3_FORCE_PATH_STYLE ?? "true").trim().toLowerCase();
+    return raw !== "false" && raw !== "0";
+  },
 };
 
 export default env;

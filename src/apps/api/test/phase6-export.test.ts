@@ -140,6 +140,9 @@ describe("Phase 6 export", () => {
     assert.equal(data.voiceSessions.length, 1);
     assert.equal(data.chatConversations.length, 1);
     assert.equal(data.chatMessages.length, 2);
+    assert.deepEqual(data.chatAttachments, []);
+    assert.equal(data.backupNote, "数据库备份不含对象存储里的图。");
+    assert.equal(JSON.stringify(data).includes("object_key"), false);
     const classIds = ids(data.classes, "id");
     const studentIds = ids(data.students, "id");
     const recordIds = ids(data.records, "id");
@@ -225,6 +228,7 @@ describe("Phase 6 export", () => {
     assert.equal(JSON.stringify(data).includes(other.id), false);
     assert.ok(!("chatConversations" in data));
     assert.ok(!("chatMessages" in data));
+    assert.ok(!("chatAttachments" in data));
   });
 
   test("Phase 6 全量导出空对话表为数组", async () => {
@@ -234,6 +238,8 @@ describe("Phase 6 export", () => {
     const data = response.json().data as FullDataExport;
     assert.deepEqual(data.chatConversations, []);
     assert.deepEqual(data.chatMessages, []);
+    assert.deepEqual(data.chatAttachments, []);
+    assert.equal(data.backupNote, "数据库备份不含对象存储里的图。");
     assert.ok(!("aiLogs" in data));
   });
 });
