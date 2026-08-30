@@ -41,6 +41,26 @@ export interface Student {
   updatedAt: string;
 }
 
+export interface StudentImportDraft {
+  name: string;
+  gender: string | null;
+  studentNo: string | null;
+  aliases: string[];
+  existing: boolean;
+}
+
+export interface StudentBatchItem {
+  name: string;
+  gender?: string;
+  studentNo?: string;
+  aliases?: string[];
+}
+
+export interface StudentBatchCreateRequest {
+  classId: string;
+  students: StudentBatchItem[];
+}
+
 export interface Class {
   id: string;
   name: string;

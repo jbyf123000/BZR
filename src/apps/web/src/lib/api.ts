@@ -2,6 +2,7 @@ import type {
   ApiResult,
   Class,
   Student,
+  StudentImportDraft,
   StudentRecord,
   Reminder,
   UploadVoiceResponse,
@@ -208,6 +209,47 @@ export const api = {
   deleteStudent: (id: string) =>
     request<{ deleted: true }>(`/students/${id}`, {
       method: "DELETE",
+    }),
+
+  previewStudentImport: (input: {
+    classId: string;
+    text?: string;
+    file?: File;
+  }) => {
+    if (input.file) {
+      const body = new FormData();
+      body.append("classId", input.classId);
+      if (input.text) body.append("text", input.text);
+      body.append("file", input.file);
+      return request<{ drafts: StudentImportDraft[] }>(
+        "/students/import/preview",
+        { method: "POST", body },
+      );
+    }
+    return request<{ drafts: StudentImportDraft[] }>(
+      "/students/import/preview",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          classId: input.classId,
+          text: input.text ?? "",
+        }),
+      },
+    );
+  },
+
+  createStudentsBatch: (input: {
+    classId: string;
+    students: Array<{
+      name: string;
+      gender?: string;
+      studentNo?: string;
+      aliases?: string[];
+    }>;
+  }) =>
+    request<{ students: Student[] }>("/students/batch", {
+      method: "POST",
+      body: JSON.stringify(input),
     }),
 
   createRecord: (input: {

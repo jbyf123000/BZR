@@ -25,6 +25,7 @@ import type {
   ReminderUpdateRequest,
   ChatSendMessageRequest,
   ChatRetryMessageRequest,
+  StudentBatchCreateRequest,
 } from "../types/index.js";
 
 export const RECORD_TYPES: RecordType[] = [
@@ -856,6 +857,128 @@ export function parseChatRetryMessageRequest(value: unknown): ChatRetryMessageRe
   const model = parseOptionalChatModel(value.model);
   if (model !== undefined) result.model = model;
   return result;
+}
+
+const STUDENT_BATCH_CREATE_KEYS = new Set(["classId", "students"]);
+const STUDENT_BATCH_ITEM_KEYS = new Set(["name", "gender", "studentNo", "aliases"]);
+const STUDENT_IMPORT_OUTPUT_KEYS = new Set(["students"]);
+const STUDENT_IMPORT_ITEM_KEYS = new Set(["name", "gender", "studentNo", "aliases"]);
+const MAX_STUDENT_BATCH = 80;
+
+function parseOptionalGender(value: unknown): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") throw new SchemaValidationError("gender 必须是字符串或 null。");
+  const trimmed = value.trim();
+  if (trimmed === "男" || trimmed === "女") return trimmed;
+  return null;
+}
+
+function parseOptionalStudentNo(value: unknown): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") throw new SchemaValidationError("studentNo 必须是字符串或 null。");
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
+function parseAliasList(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new SchemaValidationError("aliases 必须是数组。");
+  const aliases: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (trimmed) aliases.push(trimmed);
+  }
+  return aliases;
+}
+
+export function parseStudentImportItem(value: unknown): {
+  name: string;
+  gender: string | null;
+  studentNo: string | null;
+  aliases: string[];
+} {
+  if (!isPlainObject(value)) throw new SchemaValidationError("学生名单项必须是对象。");
+  assertNoUnknownKeys(value, STUDENT_IMPORT_ITEM_KEYS, "学生名单项");
+  const name = parseRequiredString(value.name, "name").trim();
+  if (!name) throw new SchemaValidationError("name 不能为空。");
+  return {
+    name,
+    gender: parseOptionalGender(value.gender),
+    studentNo: parseOptionalStudentNo(value.studentNo),
+    aliases: parseAliasList(value.aliases),
+  };
+}
+
+export function parseStudentImportOutput(value: unknown): Array<{
+  name: string;
+  gender: string | null;
+  studentNo: string | null;
+  aliases: string[];
+}> {
+  if (!isPlainObject(value)) throw new SchemaValidationError("名单识别结果必须是对象。");
+  assertNoUnknownKeys(value, STUDENT_IMPORT_OUTPUT_KEYS, "名单识别结果");
+  if (!Array.isArray(value.students) || value.students.length === 0) {
+    throw new SchemaValidationError("未识别到学生姓名。");
+  }
+  if (value.students.length > MAX_STUDENT_BATCH) {
+    throw new SchemaValidationError("一次最多导入 80 名学生。");
+  }
+  const drafts = [];
+  for (const item of value.students) {
+    try {
+      drafts.push(parseStudentImportItem(item));
+    } catch {
+      continue;
+    }
+  }
+  if (drafts.length === 0) throw new SchemaValidationError("未识别到学生姓名。");
+  return drafts;
+}
+
+export function tryParseDirectStudentJson(text: string): Array<{
+  name: string;
+  gender: string | null;
+  studentNo: string | null;
+  aliases: string[];
+}> | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  try {
+    if (Array.isArray(parsed)) {
+      return parseStudentImportOutput({ students: parsed });
+    }
+    return parseStudentImportOutput(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export function parseStudentBatchCreateRequest(value: unknown): StudentBatchCreateRequest {
+  if (!isPlainObject(value)) throw new SchemaValidationError("批量创建请求必须是对象。");
+  assertNoUnknownKeys(value, STUDENT_BATCH_CREATE_KEYS, "批量创建请求");
+  const classId = parseRequiredString(value.classId, "classId").trim();
+  if (!classId) throw new SchemaValidationError("classId 不能为空。");
+  if (!Array.isArray(value.students) || value.students.length < 1 || value.students.length > MAX_STUDENT_BATCH) {
+    throw new SchemaValidationError("students 必须包含 1 到 80 名学生。");
+  }
+  const students = value.students.map((item) => {
+    if (!isPlainObject(item)) throw new SchemaValidationError("学生名单项必须是对象。");
+    assertNoUnknownKeys(item, STUDENT_BATCH_ITEM_KEYS, "学生名单项");
+    const parsed = parseStudentImportItem(item);
+    const result: StudentBatchCreateRequest["students"][number] = { name: parsed.name };
+    if (parsed.gender) result.gender = parsed.gender;
+    if (parsed.studentNo) result.studentNo = parsed.studentNo;
+    if (parsed.aliases.length > 0) result.aliases = parsed.aliases;
+    return result;
+  });
+  return { classId, students };
 }
 
 export const EXPORT_SCHEMA_VERSION = 1;
