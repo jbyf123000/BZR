@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { FastifyRequest } from "fastify";
 import config from "../../config/index.js";
+import { isTailscaleHost } from "../../shared/cors-origin.js";
 
 const SESSION_COOKIE = "bzr_session";
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -94,3 +95,47 @@ export function getSessionUser(
 
 export const SESSION_COOKIE_NAME = SESSION_COOKIE;
 export const SESSION_COOKIE_MAX_AGE = SESSION_TTL_SECONDS;
+
+export function sessionCookieOptions(req: FastifyRequest): {
+  path: string;
+  httpOnly: true;
+  sameSite: "lax" | "none";
+  secure: boolean;
+  maxAge: number;
+} {
+  const forwarded = req.headers["x-forwarded-proto"];
+  const forwardedProto = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  let https = req.protocol === "https" || forwardedProto === "https";
+  let tailscale = false;
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && origin.length > 0) {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.protocol === "https:") https = true;
+      tailscale = isTailscaleHost(parsed.hostname);
+    } catch {
+      /* ignore invalid origin */
+    }
+  }
+  if (!tailscale) {
+    const hostHeader = req.headers.host;
+    const host = typeof hostHeader === "string" ? hostHeader.split(":")[0] : "";
+    if (host) tailscale = isTailscaleHost(host);
+  }
+  if (tailscale && https) {
+    return {
+      path: "/",
+      httpOnly: true,
+      sameSite: "none",
+      secure: true,
+      maxAge: SESSION_COOKIE_MAX_AGE,
+    };
+  }
+  return {
+    path: "/",
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.APP_ENV === "production" || https,
+    maxAge: SESSION_COOKIE_MAX_AGE,
+  };
+}

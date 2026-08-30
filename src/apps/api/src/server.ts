@@ -30,6 +30,7 @@ async function buildServer() {
     requestIdHeader: "x-request-id",
     genReqId: () => `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     bodyLimit: 25 * 1024 * 1024,
+    trustProxy: true,
   });
   registerSecurityHeaders(app);
   registerRequestDiagnostics(app);
