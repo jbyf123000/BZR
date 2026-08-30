@@ -1,15 +1,28 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+function apiPortFromDotenv(projectRoot: string): string {
+  try {
+    const text = fs.readFileSync(path.join(projectRoot, ".env"), "utf8");
+    const match = text.match(/^APP_PORT=(.*)$/m);
+    const value = match?.[1]?.trim();
+    if (value) return value;
+  } catch {
+    /* missing .env */
+  }
+  return "3001";
+}
+
 export default defineConfig(({ mode }) => {
   const projectRoot = path.resolve(__dirname, "../..");
-  const env = loadEnv(mode, projectRoot, "");
-  const apiPort = process.env.APP_PORT || env.APP_PORT || "3001";
+  loadEnv(mode, projectRoot, "");
+  const apiPort = apiPortFromDotenv(projectRoot);
 
   return {
     root: __dirname,
@@ -71,6 +84,16 @@ export default defineConfig(({ mode }) => {
           target: `http://127.0.0.1:${apiPort}`,
           changeOrigin: true,
           ws: true,
+          xfwd: true,
+          configure(proxy) {
+            proxy.on("error", (err, _req, res) => {
+              console.error("[vite api proxy]", err.message);
+              if (res && "writeHead" in res && !res.headersSent) {
+                res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+                res.end(err.message);
+              }
+            });
+          },
         },
       },
     },

@@ -2,9 +2,9 @@ import type { FastifyInstance } from "fastify";
 import { ok, fail } from "../../shared/api-result.js";
 import {
   SESSION_COOKIE_NAME,
-  SESSION_COOKIE_MAX_AGE,
   createSessionValue,
   verifyPassword,
+  sessionCookieOptions,
 } from "./service.js";
 import { requireAuth } from "./middleware.js";
 
@@ -22,21 +22,15 @@ export async function authRoutes(app: FastifyInstance) {
       createdAt: Date.now(),
     });
 
-    reply.setCookie(SESSION_COOKIE_NAME, sessionValue, {
-      path: "/",
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.APP_ENV === "production",
-      maxAge: SESSION_COOKIE_MAX_AGE,
-    });
+    reply.setCookie(SESSION_COOKIE_NAME, sessionValue, sessionCookieOptions(req));
 
     return reply.send(
       ok({ user: { id: "single_user", displayName: "班主任" } }),
     );
   });
 
-  app.post("/api/auth/logout", async (_req, reply) => {
-    reply.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
+  app.post("/api/auth/logout", async (req, reply) => {
+    reply.clearCookie(SESSION_COOKIE_NAME, sessionCookieOptions(req));
     return reply.send(ok({ success: true }));
   });
 
